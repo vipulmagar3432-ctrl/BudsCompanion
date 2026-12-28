@@ -1,5 +1,11 @@
 package com.budscompanion.app.ui.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -22,9 +28,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -67,53 +76,60 @@ fun BatteryBadge(
     isCharging: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    // Discharging: clean white/grey bar (red below 20%). Charging: green-tinted bar + animated green bolt.
     val barColor = when {
         percent == null -> Color(0xFF454550)
         isCharging -> BatteryGreen
-        percent >= 50 -> BatteryGreen
-        percent >= 20 -> BatteryAmber
-        else -> BatteryRed
+        percent < 20 -> BatteryRed
+        else -> Color(0xFFDADAE2)
     }
+
+    val pulseTransition = rememberInfiniteTransition(label = "charge_bolt")
+    val boltAlpha by pulseTransition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 750, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "bolt_alpha"
+    )
+    val boltScale by pulseTransition.animateFloat(
+        initialValue = 0.92f,
+        targetValue = 1.12f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 750, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "bolt_scale"
+    )
 
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(18.dp))
-            .background(OneUiSurfaceElevated)
+            .background(if (isCharging) BatteryGreen.copy(alpha = 0.08f) else OneUiSurfaceElevated)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = TextSecondary
+            color = if (isCharging) BatteryGreen else TextSecondary
         )
         Spacer(modifier = Modifier.height(4.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            if (isCharging) {
-                Icon(
-                    imageVector = Icons.Rounded.Bolt,
-                    contentDescription = "Charging",
-                    tint = BatteryAmber,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-            Text(
-                text = if (percent != null) "$percent%" else "--",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = if (percent != null) TextPrimary else TextSecondary
-            )
-        }
+        Text(
+            text = if (percent != null) "$percent%" else "--",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = if (percent != null) TextPrimary else TextSecondary
+        )
         Spacer(modifier = Modifier.height(6.dp))
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(4.dp)
                 .clip(CircleShape)
-                .background(Color(0xFF2D2D36))
+                .background(if (isCharging) BatteryGreen.copy(alpha = 0.22f) else Color(0xFF2D2D36))
         ) {
             if (percent != null) {
                 Box(
@@ -124,6 +140,19 @@ fun BatteryBadge(
                         .background(barColor)
                 )
             }
+        }
+        // Real green animated lightning bolt directly beneath the battery bar ONLY when charging is true
+        if (isCharging) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Icon(
+                imageVector = Icons.Rounded.Bolt,
+                contentDescription = "Charging",
+                tint = BatteryGreen,
+                modifier = Modifier
+                    .size(16.dp)
+                    .scale(boltScale)
+                    .alpha(boltAlpha)
+            )
         }
     }
 }

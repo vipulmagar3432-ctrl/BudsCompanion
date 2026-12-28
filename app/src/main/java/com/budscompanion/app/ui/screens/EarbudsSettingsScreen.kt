@@ -180,7 +180,19 @@ fun EarbudsSettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Debug Info • BLE Case Probe", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = "Passively logs manufacturerSpecificData bytes when you open the case lid.",
+                            text = "Charging source: ${state.battery.chargingSource}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (state.battery.hasChargingStateSignal) BatteryGreen else TextSecondary
+                        )
+                        if (state.battery.isSingleCombinedOnly && !state.battery.hasChargingStateSignal) {
+                            Text(
+                                text = "Live charging state not broadcast by earbud firmware",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = BatteryAmber
+                            )
+                        }
+                        Text(
+                            text = "Passively logs manufacturerSpecificData bytes when you open the case lid or plug in USB-C.",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }

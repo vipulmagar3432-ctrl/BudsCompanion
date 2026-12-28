@@ -92,6 +92,7 @@ class PopupOverlayService : Service() {
             .setContentTitle("$deviceName connected")
             .setContentText(contentLine)
             .setStyle(NotificationCompat.BigTextStyle().bigText(contentLine))
+            .setColor(if (battery.anyCharging) 0xFF34C759.toInt() else 0xFF3E91FF.toInt())
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setOnlyAlertOnce(true)
             .setAutoCancel(true)
@@ -109,7 +110,11 @@ class PopupOverlayService : Service() {
         }
         if (battery.isSingleCombinedOnly) {
             val bolt = if (battery.anyCharging) "⚡ " else ""
-            return "Battery: $bolt${battery.combinedPercent}% • Case battery not broadcast by hardware"
+            return if (battery.hasChargingStateSignal) {
+                "Battery: $bolt${battery.combinedPercent}% • ${battery.chargingSource}"
+            } else {
+                "Battery: ${battery.combinedPercent}% • Case battery not broadcast by hardware"
+            }
         }
         return buildList {
             battery.effectiveLeft?.let { pct ->

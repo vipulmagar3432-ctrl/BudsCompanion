@@ -32,10 +32,20 @@ data class BatteryState(
     val leftCharging: Boolean = false,
     val rightCharging: Boolean = false,
     val caseCharging: Boolean = false,
+    val mainCharging: Boolean = false,
+    val chargingSource: String = "None (not broadcast)",
     val isManualCaseOverride: Boolean = false,
     val source: BatterySource = BatterySource.NONE,
     val updatedAtMillis: Long = 0L
 ) {
+    // Clean aliases for requested BatteryReader state model
+    val leftLevel: Int? get() = leftPercent
+    val rightLevel: Int? get() = rightPercent
+    val caseLevel: Int? get() = validCasePercent
+    val isLeftCharging: Boolean get() = leftCharging
+    val isRightCharging: Boolean get() = rightCharging
+    val isCaseCharging: Boolean get() = caseCharging
+
     val hasAnyReading: Boolean
         get() = leftPercent != null || rightPercent != null || validCasePercent != null || combinedPercent != null
 
@@ -59,7 +69,10 @@ data class BatteryState(
         get() = rightPercent ?: combinedPercent
 
     val anyCharging: Boolean
-        get() = leftCharging || rightCharging || caseCharging
+        get() = leftCharging || rightCharging || caseCharging || mainCharging
+
+    val hasChargingStateSignal: Boolean
+        get() = chargingSource != "None (not broadcast)" && chargingSource.isNotBlank()
 }
 
 data class BleAdvLogEntry(

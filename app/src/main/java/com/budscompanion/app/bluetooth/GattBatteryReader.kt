@@ -41,6 +41,8 @@ class GattBatteryReader(
     private val presentationFormatDescriptions = mutableMapOf<Int, Int>() // char instanceId -> 0x2904 description uint16
     private var pendingNotifyReadChar: BluetoothGattCharacteristic? = null
     private val batteryReadings = mutableListOf<Pair<String, Int>>()
+    private val chargingByInstance = mutableMapOf<Int, Boolean>()
+    private var gattChargingSource: String = "None (not broadcast)"
     private val cachedValuePreviews = mutableMapOf<String, String>()
     private val notifyEnabledKeys = mutableSetOf<String>()
     private val characteristicMap = mutableMapOf<String, BluetoothGattCharacteristic>()
@@ -54,6 +56,8 @@ class GattBatteryReader(
         }
         close()
         batteryReadings.clear()
+        chargingByInstance.clear()
+        gattChargingSource = "None (not broadcast)"
         cachedValuePreviews.clear()
         notifyEnabledKeys.clear()
         characteristicMap.clear()
@@ -269,7 +273,12 @@ class GattBatteryReader(
                     if (KNOWN_ANC_CHARACTERISTIC_UUIDS.contains(uuidStr)) {
                         hasKnownAncCharacteristic = true
                     }
-                    if (service.uuid == BATTERY_SERVICE_UUID && ch.uuid == BATTERY_LEVEL_CHAR_UUID) {
+                    if (service.uuid == BATTERY_SERVICE_UUID && (
+                            ch.uuid == BATTERY_LEVEL_CHAR_UUID ||
+                                ch.uuid == BATTERY_POWER_STATE_CHAR_UUID ||
+                                ch.uuid == BATTERY_LEVEL_STATE_CHAR_UUID
+                            )
+                    ) {
                         pendingReads.addLast(ch)
                         ch.getDescriptor(PRESENTATION_FORMAT_UUID)?.let { fmtDesc ->
                             pendingDescriptorReads.addLast(fmtDesc)
@@ -477,6 +486,35 @@ class GattBatteryReader(
                     publishBatteryReadings()
                     "$level%"
                 }
+                BATTERY_POWER_STATE_CHAR_UUID -> {
+                    // Bluetooth SIG 0x2A1A Battery Power State:
+                    // Bits 4..5: 0b00=Unknown, 0b01=Not Chargeable, 0b10=Not Charging, 0b11=Charging
+                    val flags = value[0].toInt() and 0xFF
+                    val chargingBits = (flags shr 4) and 0x03
+                    val isCharging = chargingBits == 0x03
+                    chargingByInstance[characteristic.instanceId] = isCharging
+                    gattChargingSource = "BLE GATT 0x2A1A (Battery Power State)"
+                    publishBatteryReadings()
+                    if (isCharging) "Charging ($hex)" else "Not charging ($hex)"
+                }
+                BATTERY_LEVEL_STATE_CHAR_UUID -> {
+                    // Bluetooth SIG 0x2A1B Battery Level State:
+                    // Optional level byte + power state byte (bits 4..5 == 0b11 means Charging)
+                    val powerByte = if (value.size >= 2) value[1].toInt() and 0xFF else value[0].toInt() and 0xFF
+                    val chargingBits = (powerByte shr 4) and 0x03
+                    val isCharging = chargingBits == 0x03
+                    chargingByInstance[characteristic.instanceId] = isCharging
+                    gattChargingSource = "BLE GATT 0x2A1B (Battery Level State)"
+                    if (value.size >= 2) {
+                        val level = (value[0].toInt() and 0xFF).coerceIn(0, 100)
+                        val readingKey = "${characteristic.instanceId}:2a1b"
+                        val existingIdx = batteryReadings.indexOfFirst { it.first == readingKey }
+                        if (existingIdx >= 0) batteryReadings[existingIdx] = readingKey to level
+                        else batteryReadings.add(readingKey to level)
+                    }
+                    publishBatteryReadings()
+                    if (isCharging) "Charging ($hex)" else "Not charging ($hex)"
+                }
                 DEVICE_NAME_CHAR_UUID, MANUFACTURER_NAME_CHAR_UUID -> {
                     value.toString(Charsets.UTF_8).trim().ifEmpty { hex }
                 }
@@ -513,7 +551,10 @@ class GattBatteryReader(
             return
         }
         try {
-            if (next.uuid == BATTERY_LEVEL_CHAR_UUID &&
+            val isBatteryStateChar = next.uuid == BATTERY_LEVEL_CHAR_UUID ||
+                next.uuid == BATTERY_POWER_STATE_CHAR_UUID ||
+                next.uuid == BATTERY_LEVEL_STATE_CHAR_UUID
+            if (isBatteryStateChar &&
                 (next.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
             ) {
                 val cccd = next.getDescriptor(CCCD_UUID)
@@ -543,23 +584,45 @@ class GattBatteryReader(
     }
 
     private fun publishBatteryReadings() {
-        if (batteryReadings.isEmpty()) return
+        if (batteryReadings.isEmpty() && chargingByInstance.isEmpty()) return
 
         var left: Int? = null
         var right: Int? = null
         var caseLevel: Int? = null
+        var leftCharging = false
+        var rightCharging = false
+        var caseCharging = false
+        var mainCharging = false
         val fallbackList = mutableListOf<Int>()
 
         // Use 0x2904 Presentation Format description codes when present (Bluetooth SIG Namespace)
         for ((readingKey, level) in batteryReadings) {
             val instId = readingKey.substringBefore(":").toIntOrNull() ?: -1
             val desc = presentationFormatDescriptions[instId]
+            val instCharging = chargingByInstance[instId] == true
             when (desc) {
-                DESC_LEFT, DESC_PRIMARY_LEFT -> left = level
-                DESC_RIGHT, DESC_PRIMARY_RIGHT -> right = level
-                DESC_CASE, DESC_MAIN_CASE -> caseLevel = level.takeIf { it > 0 }
-                else -> fallbackList.add(level)
+                DESC_LEFT, DESC_PRIMARY_LEFT -> {
+                    left = level
+                    if (instCharging) leftCharging = true
+                }
+                DESC_RIGHT, DESC_PRIMARY_RIGHT -> {
+                    right = level
+                    if (instCharging) rightCharging = true
+                }
+                DESC_CASE, DESC_MAIN_CASE -> {
+                    caseLevel = level.takeIf { it > 0 }
+                    if (instCharging) caseCharging = true
+                }
+                else -> {
+                    fallbackList.add(level)
+                    if (instCharging) mainCharging = true
+                }
             }
+        }
+
+        // If 0x2A1A/0x2A1B exposed a charging flag on a different instanceId than 0x2A19, apply safely
+        if (!leftCharging && !rightCharging && !caseCharging && !mainCharging && chargingByInstance.values.any { it }) {
+            mainCharging = true
         }
 
         val state = if (left != null || right != null || caseLevel != null) {
@@ -569,6 +632,11 @@ class GattBatteryReader(
                 rightPercent = right ?: fallbackList.getOrNull(1),
                 casePercent = caseLevel ?: fallbackList.getOrNull(2)?.takeIf { it > 0 },
                 combinedPercent = avg ?: fallbackList.firstOrNull(),
+                leftCharging = leftCharging,
+                rightCharging = rightCharging,
+                caseCharging = caseCharging,
+                mainCharging = mainCharging,
+                chargingSource = gattChargingSource,
                 source = BatterySource.GATT_BATTERY_SERVICE,
                 updatedAtMillis = System.currentTimeMillis()
             )
@@ -580,6 +648,8 @@ class GattBatteryReader(
                     rightPercent = values[1],
                     casePercent = values[2].takeIf { it > 0 },
                     combinedPercent = (values[0] + values[1]) / 2,
+                    mainCharging = mainCharging,
+                    chargingSource = gattChargingSource,
                     source = BatterySource.GATT_BATTERY_SERVICE,
                     updatedAtMillis = System.currentTimeMillis()
                 )
@@ -587,11 +657,15 @@ class GattBatteryReader(
                     leftPercent = values[0],
                     rightPercent = values[1],
                     combinedPercent = (values[0] + values[1]) / 2,
+                    mainCharging = mainCharging,
+                    chargingSource = gattChargingSource,
                     source = BatterySource.GATT_BATTERY_SERVICE,
                     updatedAtMillis = System.currentTimeMillis()
                 )
                 else -> BatteryState(
-                    combinedPercent = values[0],
+                    combinedPercent = values.firstOrNull(),
+                    mainCharging = mainCharging,
+                    chargingSource = gattChargingSource,
                     source = BatterySource.GATT_BATTERY_SERVICE,
                     updatedAtMillis = System.currentTimeMillis()
                 )
@@ -646,6 +720,8 @@ class GattBatteryReader(
     companion object {
         val BATTERY_SERVICE_UUID: UUID = UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb")
         val BATTERY_LEVEL_CHAR_UUID: UUID = UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb")
+        val BATTERY_POWER_STATE_CHAR_UUID: UUID = UUID.fromString("00002a1a-0000-1000-8000-00805f9b34fb")
+        val BATTERY_LEVEL_STATE_CHAR_UUID: UUID = UUID.fromString("00002a1b-0000-1000-8000-00805f9b34fb")
         val GENERIC_ACCESS_UUID: UUID = UUID.fromString("00001800-0000-1000-8000-00805f9b34fb")
         val GENERIC_ATTRIBUTE_UUID: UUID = UUID.fromString("00001801-0000-1000-8000-00805f9b34fb")
         val DEVICE_INFO_UUID: UUID = UUID.fromString("0000180a-0000-1000-8000-00805f9b34fb")

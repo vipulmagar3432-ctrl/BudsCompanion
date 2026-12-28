@@ -340,6 +340,11 @@ class BluetoothController(
             casePercent = percent?.takeIf { it in 1..100 },
             caseCharging = if (percent != null && percent > 0) charging else false,
             isManualCaseOverride = percent != null && percent > 0,
+            chargingSource = when {
+                percent != null && percent > 0 && charging -> "Manual Case Log"
+                current.chargingSource == "Manual Case Log" -> "None (not broadcast)"
+                else -> current.chargingSource
+            },
             source = if (current.source == BatterySource.NONE && percent != null) {
                 BatterySource.MANUAL_CASE
             } else {
@@ -426,16 +431,20 @@ class BluetoothController(
         val current = _batteryState.value
         // Preserve manual case override or live GATT values if present
         _batteryState.value = if (current.source == BatterySource.GATT_BATTERY_SERVICE) {
+            val useMetaCharging = !current.hasChargingStateSignal && meta.hasChargingStateSignal
             current.copy(
                 leftCharging = current.leftCharging || meta.leftCharging,
                 rightCharging = current.rightCharging || meta.rightCharging,
                 caseCharging = current.caseCharging || meta.caseCharging,
+                mainCharging = current.mainCharging || meta.mainCharging,
+                chargingSource = if (useMetaCharging) meta.chargingSource else current.chargingSource,
                 casePercent = current.validCasePercent ?: meta.validCasePercent
             )
         } else {
             meta.copy(
                 casePercent = if (current.isManualCaseOverride) current.casePercent else meta.casePercent,
                 caseCharging = if (current.isManualCaseOverride) current.caseCharging else meta.caseCharging,
+                chargingSource = if (current.isManualCaseOverride && current.caseCharging) "Manual Case Log" else meta.chargingSource,
                 isManualCaseOverride = current.isManualCaseOverride
             )
         }

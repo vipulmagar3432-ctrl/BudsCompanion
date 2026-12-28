@@ -85,7 +85,8 @@ class BatteryReader(
 
     /**
      * Method 2: Reads Classic Bluetooth HFP combined level + untethered L/R/Case battery
-     * and charging metadata via safe reflection on Android's BluetoothDevice.
+     * and real charging metadata (`METADATA_MAIN_CHARGING`, `METADATA_UNTETHERED_*_CHARGING`)
+     * via safe reflection on Android's BluetoothDevice.
      */
     fun readClassicMetadataBattery(device: BluetoothDevice): BatteryState? {
         if (!PermissionHelper.hasBluetoothConnect(context)) return null
@@ -97,6 +98,9 @@ class BatteryReader(
         var leftCharging = false
         var rightCharging = false
         var caseCharging = false
+        var mainCharging = false
+        var sawChargingKey = false
+        var chargingSource = "None (not broadcast)"
 
         // HFP standard reflection: BluetoothDevice.getBatteryLevel()
         runCatching {
@@ -105,7 +109,7 @@ class BatteryReader(
             if (value != null && value in 0..100) combined = value
         }
 
-        // Untethered earbud battery & charging metadata (API 29+)
+        // Android BluetoothDevice metadata (API 29+)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching {
                 val getMetadata = device.javaClass.getMethod("getMetadata", Int::class.javaPrimitiveType)
@@ -113,14 +117,33 @@ class BatteryReader(
                 right = parseMetadataPercent(getMetadata.invoke(device, METADATA_UNTETHERED_RIGHT_BATTERY) as? ByteArray)
                 caseLevel = parseMetadataPercent(getMetadata.invoke(device, METADATA_UNTETHERED_CASE_BATTERY) as? ByteArray)
                     ?.takeIf { it > 0 }
+                if (combined == null) {
+                    combined = parseMetadataPercent(getMetadata.invoke(device, METADATA_MAIN_BATTERY) as? ByteArray)
+                }
 
-                leftCharging = parseMetadataBoolean(getMetadata.invoke(device, METADATA_UNTETHERED_LEFT_CHARGING) as? ByteArray)
-                rightCharging = parseMetadataBoolean(getMetadata.invoke(device, METADATA_UNTETHERED_RIGHT_CHARGING) as? ByteArray)
-                caseCharging = parseMetadataBoolean(getMetadata.invoke(device, METADATA_UNTETHERED_CASE_CHARGING) as? ByteArray)
+                val leftChgBytes = getMetadata.invoke(device, METADATA_UNTETHERED_LEFT_CHARGING) as? ByteArray
+                val rightChgBytes = getMetadata.invoke(device, METADATA_UNTETHERED_RIGHT_CHARGING) as? ByteArray
+                val caseChgBytes = getMetadata.invoke(device, METADATA_UNTETHERED_CASE_CHARGING) as? ByteArray
+                val mainChgBytes = getMetadata.invoke(device, METADATA_MAIN_CHARGING) as? ByteArray
+
+                leftCharging = parseMetadataBoolean(leftChgBytes)
+                rightCharging = parseMetadataBoolean(rightChgBytes)
+                caseCharging = parseMetadataBoolean(caseChgBytes)
+                mainCharging = parseMetadataBoolean(mainChgBytes)
+
+                val sawUntethered = leftChgBytes != null || rightChgBytes != null || caseChgBytes != null
+                val sawMain = mainChgBytes != null
+                if (sawUntethered) {
+                    sawChargingKey = true
+                    chargingSource = "Android Metadata (UNTETHERED_CHARGING)"
+                } else if (sawMain) {
+                    sawChargingKey = true
+                    chargingSource = "Android Metadata (MAIN_CHARGING)"
+                }
             }
         }
 
-        if (left == null && right == null && caseLevel == null && combined == null) return null
+        if (left == null && right == null && caseLevel == null && combined == null && !sawChargingKey) return null
 
         return BatteryState(
             leftPercent = left,
@@ -130,6 +153,8 @@ class BatteryReader(
             leftCharging = leftCharging,
             rightCharging = rightCharging,
             caseCharging = caseCharging,
+            mainCharging = mainCharging,
+            chargingSource = chargingSource,
             source = BatterySource.BLUETOOTH_METADATA,
             updatedAtMillis = System.currentTimeMillis()
         )
@@ -222,12 +247,14 @@ class BatteryReader(
     }
 
     companion object {
-        // AOSP BluetoothDevice metadata keys
+        // Exact AOSP BluetoothDevice metadata keys
         private const val METADATA_UNTETHERED_LEFT_BATTERY = 10
         private const val METADATA_UNTETHERED_RIGHT_BATTERY = 11
         private const val METADATA_UNTETHERED_CASE_BATTERY = 12
         private const val METADATA_UNTETHERED_LEFT_CHARGING = 13
         private const val METADATA_UNTETHERED_RIGHT_CHARGING = 14
         private const val METADATA_UNTETHERED_CASE_CHARGING = 15
+        private const val METADATA_MAIN_BATTERY = 18
+        private const val METADATA_MAIN_CHARGING = 19
     }
 }
