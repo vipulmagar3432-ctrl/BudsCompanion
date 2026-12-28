@@ -20,6 +20,7 @@ import com.budscompanion.app.data.BatterySource
 import com.budscompanion.app.data.BatteryState
 import com.budscompanion.app.data.ConnectionStatus
 import com.budscompanion.app.data.DiscoveredDevice
+import com.budscompanion.app.data.GattLogEntry
 import com.budscompanion.app.data.GattServiceInfo
 import com.budscompanion.app.data.NoiseControlSupport
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -61,6 +62,15 @@ class BluetoothController(
     private val _gattServices = MutableStateFlow<List<GattServiceInfo>>(emptyList())
     val gattServices: StateFlow<List<GattServiceInfo>> = _gattServices.asStateFlow()
 
+    private val _gattConnected = MutableStateFlow(false)
+    val gattConnected: StateFlow<Boolean> = _gattConnected.asStateFlow()
+
+    private val _gattLogs = MutableStateFlow<List<GattLogEntry>>(emptyList())
+    val gattLogs: StateFlow<List<GattLogEntry>> = _gattLogs.asStateFlow()
+
+    private val _classicSdpUuids = MutableStateFlow<List<String>>(emptyList())
+    val classicSdpUuids: StateFlow<List<String>> = _classicSdpUuids.asStateFlow()
+
     private val _noiseSupport = MutableStateFlow(NoiseControlSupport.UNKNOWN)
     val noiseSupport: StateFlow<NoiseControlSupport> = _noiseSupport.asStateFlow()
 
@@ -77,15 +87,18 @@ class BluetoothController(
     private val gattReader = GattBatteryReader(
         context = context,
         onBatteryUpdate = { gattBattery ->
-            val current = _batteryState.value
-            // Prefer multi-value GATT battery over single broadcast value
-            if (gattBattery.leftPercent != null || gattBattery.casePercent != null || !current.hasAnyReading) {
-                _batteryState.value = gattBattery
-            }
+            // BLE GATT Battery Service always takes priority over Classic BT fallback
+            _batteryState.value = gattBattery
         },
         onServicesInspected = { services, support ->
             _gattServices.value = services
             _noiseSupport.value = support
+        },
+        onConnectionStateChanged = { connected ->
+            _gattConnected.value = connected
+        },
+        onLogEntry = { entry ->
+            _gattLogs.value = (listOf(entry) + _gattLogs.value).take(40)
         },
         onConnectionError = { msg ->
             _statusMessage.value = msg
@@ -136,6 +149,13 @@ class BluetoothController(
                         _statusMessage.value = "Paired with ${safeName(device)}"
                         refreshPairedDevices()
                         connectToDevice(device)
+                    }
+                }
+                BluetoothDevice.ACTION_UUID -> {
+                    val device = extractDevice(intent) ?: return
+                    if (_connectedDevice.value?.address == device.address) {
+                        val uuids = device.uuids?.map { it.uuid.toString().lowercase() }.orEmpty()
+                        if (uuids.isNotEmpty()) _classicSdpUuids.value = uuids
                     }
                 }
             }
@@ -193,6 +213,7 @@ class BluetoothController(
             _connectedDevice.value = model
             _connectionStatus.value = ConnectionStatus.CONNECTED
             readMetadataBattery(active)
+            readClassicSdpUuids(active)
             if (_gattServices.value.isEmpty()) {
                 gattReader.connectAndInspect(active)
             }
@@ -289,8 +310,36 @@ class BluetoothController(
 
     fun refreshBatteryAndGatt() {
         val device = _connectedDevice.value?.bluetoothDevice ?: return
+        readClassicSdpUuids(device)
         readMetadataBattery(device)
         gattReader.connectAndInspect(device)
+    }
+
+    fun readGattCharacteristic(serviceUuid: String, charUuid: String) {
+        gattReader.readCharacteristic(serviceUuid, charUuid)
+    }
+
+    fun toggleGattNotify(serviceUuid: String, charUuid: String, enable: Boolean) {
+        gattReader.toggleNotify(serviceUuid, charUuid, enable)
+    }
+
+    fun writeGattHex(serviceUuid: String, charUuid: String, hex: String, withoutResponse: Boolean): Boolean {
+        return gattReader.writeHex(serviceUuid, charUuid, hex, withoutResponse)
+    }
+
+    fun clearGattLogs() {
+        _gattLogs.value = emptyList()
+    }
+
+    private fun readClassicSdpUuids(device: BluetoothDevice) {
+        if (!PermissionHelper.hasBluetoothConnect(context)) return
+        runCatching {
+            val cached = device.uuids?.map { it.uuid.toString().lowercase() }.orEmpty()
+            if (cached.isNotEmpty()) {
+                _classicSdpUuids.value = cached
+            }
+            device.fetchUuidsWithSdp()
+        }
     }
 
     fun onExternalConnectionEvent(address: String?, name: String?, connected: Boolean) {
@@ -460,6 +509,7 @@ class BluetoothController(
             addAction(BluetoothDevice.ACTION_FOUND)
             addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
             addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+            addAction(BluetoothDevice.ACTION_UUID)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             context.registerReceiver(discoveryReceiver, filter, Context.RECEIVER_EXPORTED)

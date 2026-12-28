@@ -42,6 +42,8 @@ class TouchMapperService : Service() {
 
     private var currentConfig = TouchMappingConfig()
     private var isDispatchingSyntheticKey = false
+    private var lastRawKeyCode: Int? = null
+    private var lastRawKeyName: String? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -49,7 +51,12 @@ class TouchMapperService : Service() {
         audioManager = getSystemService(AudioManager::class.java)
 
         gestureDetector = TouchGestureDetector { gesture ->
-            handleGesture(gesture, source = "Earbud Media Button")
+            handleGesture(
+                gesture = gesture,
+                source = "Earbud Media Button",
+                rawKeyCode = lastRawKeyCode,
+                rawKeyName = lastRawKeyName
+            )
         }
 
         mediaSession = MediaSessionCompat(this, "BudsCompanionTouchMapper").apply {
@@ -122,27 +129,43 @@ class TouchMapperService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun interceptKeyEvent(event: KeyEvent): Boolean {
+        val keyName = KeyEvent.keyCodeToString(event.keyCode)
         return when (event.keyCode) {
             KeyEvent.KEYCODE_HEADSETHOOK,
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
             KeyEvent.KEYCODE_MEDIA_PLAY,
             KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                when (event.action) {
-                    KeyEvent.ACTION_DOWN -> gestureDetector.onKeyDown(event.repeatCount)
-                    KeyEvent.ACTION_UP -> gestureDetector.onKeyUp()
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    lastRawKeyCode = event.keyCode
+                    lastRawKeyName = keyName
+                    gestureDetector.onKeyDown(event.repeatCount)
+                } else if (event.action == KeyEvent.ACTION_UP) {
+                    lastRawKeyCode = event.keyCode
+                    lastRawKeyName = keyName
+                    gestureDetector.onKeyUp()
                 }
                 true
             }
             // Many replica earbuds emit NEXT/PREV directly from firmware on double/triple tap
             KeyEvent.KEYCODE_MEDIA_NEXT -> {
                 if (event.action == KeyEvent.ACTION_UP) {
-                    handleGesture(TouchGesture.DOUBLE_PRESS, source = "AVRCP Next Key")
+                    handleGesture(
+                        gesture = TouchGesture.DOUBLE_PRESS,
+                        source = "AVRCP Next Key",
+                        rawKeyCode = event.keyCode,
+                        rawKeyName = keyName
+                    )
                 }
                 true
             }
             KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
                 if (event.action == KeyEvent.ACTION_UP) {
-                    handleGesture(TouchGesture.TRIPLE_PRESS, source = "AVRCP Previous Key")
+                    handleGesture(
+                        gesture = TouchGesture.TRIPLE_PRESS,
+                        source = "AVRCP Previous Key",
+                        rawKeyCode = event.keyCode,
+                        rawKeyName = keyName
+                    )
                 }
                 true
             }
@@ -150,7 +173,12 @@ class TouchMapperService : Service() {
         }
     }
 
-    private fun handleGesture(gesture: TouchGesture, source: String) {
+    private fun handleGesture(
+        gesture: TouchGesture,
+        source: String,
+        rawKeyCode: Int? = null,
+        rawKeyName: String? = null
+    ) {
         val action = currentConfig.actionFor(gesture)
         executeAction(action)
         (application as? BudsApplication)?.emitTouchEvent(
@@ -158,7 +186,9 @@ class TouchMapperService : Service() {
                 gesture = gesture,
                 action = action,
                 timestampMillis = System.currentTimeMillis(),
-                source = source
+                source = source,
+                rawKeyCode = rawKeyCode,
+                rawKeyName = rawKeyName
             )
         )
     }

@@ -1,5 +1,6 @@
 package com.budscompanion.app
 
+import android.Manifest
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -91,6 +92,15 @@ private fun BudsCompanionApp(viewModel: MainViewModel) {
         viewModel.refreshPermissions()
     }
 
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshPermissions()
+        if (granted) {
+            viewModel.toggleAmbientPassThrough()
+        }
+    }
+
     // Prompt once at launch if Android 12+ Bluetooth permissions are not yet granted
     LaunchedEffect(Unit) {
         if (!state.permissions.bluetoothReady) {
@@ -118,6 +128,14 @@ private fun BudsCompanionApp(viewModel: MainViewModel) {
                     onOpenSwitcherSheet = { viewModel.setWearableSwitcherVisible(true) },
                     onSelectNoiseMode = { viewModel.setNoiseMode(it) },
                     onAmbientLevelChange = { viewModel.setAmbientLevel(it) },
+                    onToggleAmbientPassThrough = {
+                        if (!state.ambientPassThroughActive && !state.permissions.recordAudio) {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        } else {
+                            viewModel.toggleAmbientPassThrough()
+                        }
+                    },
+                    onOpenGattInspector = { viewModel.setGattInspectorVisible(true) },
                     onToggleVoiceDetect = { viewModel.setVoiceDetectEnabled(it) },
                     onToggleTouchControls = { viewModel.setTouchMappingEnabled(it) },
                     onOpenTouchControls = { navController.navigate(Routes.TOUCH) },
@@ -153,6 +171,7 @@ private fun BudsCompanionApp(viewModel: MainViewModel) {
                     formatDb = { viewModel.equalizerManager.formattedDb(it) },
                     onBack = { navController.popBackStack() },
                     onToggleEnabled = { viewModel.setEqEnabled(it) },
+                    onReattach = { viewModel.reattachEqualizer() },
                     onSelectPreset = { viewModel.selectEqPreset(it) },
                     onBandLevelChange = { idx, level -> viewModel.setEqBandLevel(idx, level) },
                     onBassBoostChange = { viewModel.setBassBoost(it) }
@@ -260,9 +279,16 @@ private fun BudsCompanionApp(viewModel: MainViewModel) {
 
         if (state.showGattInspectorSheet) {
             GattInspectorSheet(
+                gattConnected = state.gattConnected,
                 services = state.gattServices,
+                classicSdpUuids = state.classicSdpUuids,
+                logs = state.gattLogs,
                 onDismiss = { viewModel.setGattInspectorVisible(false) },
-                onRefresh = { viewModel.refreshBatteryAndGatt() }
+                onRefresh = { viewModel.refreshBatteryAndGatt() },
+                onReadCharacteristic = { svc, ch -> viewModel.readGattCharacteristic(svc, ch) },
+                onToggleNotify = { svc, ch, en -> viewModel.toggleGattNotify(svc, ch, en) },
+                onWriteHex = { svc, ch, hex, nr -> viewModel.writeGattHex(svc, ch, hex, nr) },
+                onClearLogs = { viewModel.clearGattLogs() }
             )
         }
     }

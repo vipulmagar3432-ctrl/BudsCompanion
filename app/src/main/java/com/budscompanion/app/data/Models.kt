@@ -16,10 +16,10 @@ enum class ConnectionStatus {
 
 enum class BatterySource(val label: String) {
     NONE("Not reported"),
-    BLUETOOTH_METADATA("Android BT Metadata"),
-    BLUETOOTH_BROADCAST("Battery Broadcast"),
     GATT_BATTERY_SERVICE("BLE GATT 0x180F"),
-    SAMPLE_PREVIEW("Sample Preview")
+    BLUETOOTH_METADATA("Classic BT HFP / Metadata"),
+    BLUETOOTH_BROADCAST("Battery Broadcast"),
+    SAMPLE_PREVIEW("Unavailable")
 }
 
 data class BatteryState(
@@ -58,8 +58,25 @@ data class GattServiceInfo(
 
 data class GattCharacteristicInfo(
     val uuid: String,
+    val serviceUuid: String = "",
     val propertiesLabel: String,
-    val cachedValuePreview: String? = null
+    val cachedValuePreview: String? = null,
+    val isReadable: Boolean = false,
+    val isWritable: Boolean = false,
+    val isWriteNoResponse: Boolean = false,
+    val isNotifiable: Boolean = false,
+    val notificationsEnabled: Boolean = false
+) {
+    val shortUuid: String
+        get() = if (uuid.length >= 8) "0x${uuid.substring(4, 8).uppercase()}" else uuid.uppercase()
+}
+
+data class GattLogEntry(
+    val timestampMillis: Long,
+    val direction: String, // TX, RX, NOTIFY, INFO, ERR
+    val uuidShort: String,
+    val hexPayload: String,
+    val note: String = ""
 )
 
 enum class NoiseControlMode(val label: String, val shortLabel: String) {
@@ -166,14 +183,17 @@ data class TouchEventLog(
     val gesture: TouchGesture,
     val action: TouchAction,
     val timestampMillis: Long,
-    val source: String
+    val source: String,
+    val rawKeyCode: Int? = null,
+    val rawKeyName: String? = null
 )
 
 data class PermissionStatus(
     val bluetoothScan: Boolean = false,
     val bluetoothConnect: Boolean = false,
     val location: Boolean = false,
-    val notifications: Boolean = false
+    val notifications: Boolean = false,
+    val recordAudio: Boolean = false
 ) {
     val bluetoothReady: Boolean
         get() = bluetoothScan && bluetoothConnect

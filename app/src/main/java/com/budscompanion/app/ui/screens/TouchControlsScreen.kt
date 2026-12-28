@@ -144,11 +144,50 @@ fun TouchControlsScreen(
             }
         }
 
-        // Live event log
+        // Live event log with Last Key Pressed badge
         item {
             OneUiCard {
-                Text("Recent Gesture Log", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(2.dp))
+                Text("Last Key Pressed", style = MaterialTheme.typography.titleMedium)
+                Spacer(modifier = Modifier.height(6.dp))
+                val last = logs.firstOrNull()
+                if (last != null) {
+                    val lastTime = remember(last.timestampMillis) {
+                        SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(last.timestampMillis))
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(OneUiSurfaceElevated)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = last.rawKeyName ?: last.gesture.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = OneUiBlue
+                            )
+                            Text(
+                                text = buildString {
+                                    last.rawKeyCode?.let { append("code $it • ") }
+                                    append("${last.gesture.label} → ${last.action.label}")
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                        Text(lastTime, style = MaterialTheme.typography.labelSmall, color = BoraPurple)
+                    }
+                } else {
+                    Text(
+                        text = "Waiting for HEADSETHOOK, PLAY_PAUSE, NEXT, or PREVIOUS...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextTertiary
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = "Tap an earbud or hit ▶ above to verify how your earbuds report presses.",
                     style = MaterialTheme.typography.bodySmall

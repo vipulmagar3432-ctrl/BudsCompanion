@@ -145,7 +145,7 @@ class FindEarbudsManager(private val context: Context) {
     }
 
     /**
-     * Generates a stereo 1-second high-visibility chirp pattern (2.6 kHz & 3.6 kHz pulses)
+     * Generates a stereo 1-second high-visibility chirp pattern (2.8–3.5 kHz pulses)
      * with smooth attack/decay envelopes to prevent harsh speaker clicks.
      */
     private fun generateChirpPattern(sampleRate: Int, frames: Int): ShortArray {
@@ -157,9 +157,9 @@ class FindEarbudsManager(private val context: Context) {
             val inPulse3 = t in 0.44..0.66
 
             val (freq, localT, pulseDur) = when {
-                inPulse1 -> Triple(2600.0, t, 0.14)
-                inPulse2 -> Triple(3400.0, t - 0.22, 0.14)
-                inPulse3 -> Triple(3850.0, t - 0.44, 0.22)
+                inPulse1 -> Triple(2800.0, t, 0.14)
+                inPulse2 -> Triple(3150.0, t - 0.22, 0.14)
+                inPulse3 -> Triple(3500.0, t - 0.44, 0.22)
                 else -> Triple(0.0, 0.0, 1.0)
             }
 

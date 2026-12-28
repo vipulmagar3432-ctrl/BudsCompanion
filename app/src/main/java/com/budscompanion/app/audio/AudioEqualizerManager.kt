@@ -80,6 +80,16 @@ class AudioEqualizerManager {
         }
     }
 
+    fun reattach() {
+        val current = _state.value
+        initialize(
+            enabled = current.isEnabled,
+            preset = current.preset,
+            savedBands = current.bands.map { it.normalizedLevel },
+            bassBoostStrength = current.bassBoostStrength
+        )
+    }
+
     fun setEnabled(enabled: Boolean) {
         runCatching {
             equalizer?.enabled = enabled

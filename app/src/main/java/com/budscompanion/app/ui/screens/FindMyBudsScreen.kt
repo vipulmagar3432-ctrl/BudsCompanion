@@ -294,7 +294,7 @@ fun FindMyBudsScreen(
                 ) {
                     Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = BatteryAmber, modifier = Modifier.size(20.dp))
                     Text(
-                        text = "Remove earbuds from your ears before ringing! Plays a loud high-frequency chirp (2.6–3.8 kHz) and temporarily raises volume.",
+                        text = "Remove earbuds from your ears before ringing! Plays a loud high-frequency chirp (2.8–3.5 kHz) and temporarily raises volume.",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }

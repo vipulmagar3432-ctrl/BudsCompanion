@@ -7,27 +7,32 @@ import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.content.Context
 import android.os.Build
 import com.budscompanion.app.data.BatterySource
 import com.budscompanion.app.data.BatteryState
 import com.budscompanion.app.data.GattCharacteristicInfo
+import com.budscompanion.app.data.GattLogEntry
 import com.budscompanion.app.data.GattServiceInfo
 import com.budscompanion.app.data.NoiseControlSupport
 import java.util.UUID
 
 /**
- * Connects over BLE GATT to inspect services, probe for generic ANC control characteristics,
- * and read standard Bluetooth Battery Service (0x180F / 0x2A19) values.
- *
- * Also supports reading multiple Battery Service instances when replica earbuds expose
- * separate Left / Right / Case characteristics.
+ * Connects over BLE GATT to:
+ * 1. Read standard Bluetooth Battery Service (0x180F / 0x2A19) first — supporting multiple
+ *    instances (Left / Right / Case) and live GATT notifications.
+ * 2. Discover all services & characteristics for GattInspectorSheet.
+ * 3. Execute live manual "Test Write" hex commands, reads, and notify subscriptions
+ *    with a full TX/RX/NOTIFY logger for discovering vendor ANC commands.
  */
 @SuppressLint("MissingPermission")
 class GattBatteryReader(
     private val context: Context,
     private val onBatteryUpdate: (BatteryState) -> Unit,
     private val onServicesInspected: (List<GattServiceInfo>, NoiseControlSupport) -> Unit,
+    private val onConnectionStateChanged: (Boolean) -> Unit,
+    private val onLogEntry: (GattLogEntry) -> Unit,
     private val onConnectionError: (String) -> Unit
 ) {
     private var gatt: BluetoothGatt? = null
@@ -35,6 +40,8 @@ class GattBatteryReader(
     private var pendingNotifyReadChar: BluetoothGattCharacteristic? = null
     private val batteryReadings = mutableListOf<Pair<String, Int>>()
     private val cachedValuePreviews = mutableMapOf<String, String>()
+    private val notifyEnabledKeys = mutableSetOf<String>()
+    private val characteristicMap = mutableMapOf<String, BluetoothGattCharacteristic>()
     private var inspectedServices: List<GattServiceInfo> = emptyList()
     private var detectedNoiseSupport: NoiseControlSupport = NoiseControlSupport.UNKNOWN
 
@@ -46,8 +53,11 @@ class GattBatteryReader(
         close()
         batteryReadings.clear()
         cachedValuePreviews.clear()
+        notifyEnabledKeys.clear()
+        characteristicMap.clear()
         pendingReads.clear()
 
+        log("INFO", "GATT", "", "Connecting to ${device.address} (TRANSPORT_LE)...")
         gatt = device.connectGatt(
             context,
             false,
@@ -72,6 +82,134 @@ class GattBatteryReader(
         readNextCharacteristic(activeGatt)
     }
 
+    fun readCharacteristic(serviceUuid: String, charUuid: String): Boolean {
+        val activeGatt = gatt ?: run {
+            log("ERR", shortUuid(charUuid), "", "Not connected over BLE GATT")
+            return false
+        }
+        val ch = characteristicMap[charKey(serviceUuid, charUuid)] ?: run {
+            log("ERR", shortUuid(charUuid), "", "Characteristic not found")
+            return false
+        }
+        return try {
+            val ok = activeGatt.readCharacteristic(ch)
+            log(if (ok) "INFO" else "ERR", shortUuid(charUuid), "", if (ok) "Read requested" else "Read rejected")
+            ok
+        } catch (e: SecurityException) {
+            log("ERR", shortUuid(charUuid), "", "Permission denied: ${e.message}")
+            false
+        }
+    }
+
+    fun toggleNotify(serviceUuid: String, charUuid: String, enable: Boolean): Boolean {
+        val activeGatt = gatt ?: run {
+            log("ERR", shortUuid(charUuid), "", "Not connected over BLE GATT")
+            return false
+        }
+        val key = charKey(serviceUuid, charUuid)
+        val ch = characteristicMap[key] ?: run {
+            log("ERR", shortUuid(charUuid), "", "Characteristic not found")
+            return false
+        }
+
+        return try {
+            activeGatt.setCharacteristicNotification(ch, enable)
+            val cccd = ch.getDescriptor(CCCD_UUID)
+            if (cccd != null) {
+                val payload = if (enable) {
+                    if ((ch.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) {
+                        BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                    } else {
+                        BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+                    }
+                } else {
+                    BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE
+                }
+
+                val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    activeGatt.writeDescriptor(cccd, payload) == BluetoothStatusCodes.SUCCESS
+                } else {
+                    @Suppress("DEPRECATION")
+                    cccd.value = payload
+                    @Suppress("DEPRECATION")
+                    activeGatt.writeDescriptor(cccd)
+                }
+                if (ok) {
+                    if (enable) notifyEnabledKeys.add(key) else notifyEnabledKeys.remove(key)
+                    publishServices()
+                }
+                log(
+                    if (ok) "INFO" else "ERR",
+                    shortUuid(charUuid),
+                    payload.toHexString(),
+                    if (enable) "Enable notify/indicate" else "Disable notify/indicate"
+                )
+                ok
+            } else {
+                if (enable) notifyEnabledKeys.add(key) else notifyEnabledKeys.remove(key)
+                publishServices()
+                log("INFO", shortUuid(charUuid), "", "Local notify toggled (no CCCD 0x2902)")
+                true
+            }
+        } catch (e: SecurityException) {
+            log("ERR", shortUuid(charUuid), "", "Permission denied: ${e.message}")
+            false
+        }
+    }
+
+    fun writeHex(
+        serviceUuid: String,
+        charUuid: String,
+        hexString: String,
+        withoutResponse: Boolean = false
+    ): Boolean {
+        val activeGatt = gatt ?: run {
+            log("ERR", shortUuid(charUuid), "", "Not connected over BLE GATT")
+            return false
+        }
+        val bytes = parseHexString(hexString) ?: run {
+            log("ERR", shortUuid(charUuid), hexString.trim(), "Invalid hex payload (use e.g. 01 02 FF)")
+            return false
+        }
+        val ch = characteristicMap[charKey(serviceUuid, charUuid)] ?: run {
+            log("ERR", shortUuid(charUuid), bytes.toHexString(), "Characteristic not found")
+            return false
+        }
+
+        val writeType = if (withoutResponse) {
+            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        } else {
+            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        }
+
+        return try {
+            val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                activeGatt.writeCharacteristic(ch, bytes, writeType) == BluetoothStatusCodes.SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                ch.writeType = writeType
+                @Suppress("DEPRECATION")
+                ch.value = bytes
+                @Suppress("DEPRECATION")
+                activeGatt.writeCharacteristic(ch)
+            }
+            log(
+                if (started) "TX" else "ERR",
+                shortUuid(charUuid),
+                bytes.toHexString(),
+                when {
+                    !started -> "Write rejected by Android GATT stack"
+                    withoutResponse -> "Write No-Response sent"
+                    else -> "Write sent (awaiting ACK)"
+                }
+            )
+            started
+        } catch (e: SecurityException) {
+            log("ERR", shortUuid(charUuid), bytes.toHexString(), "Permission denied: ${e.message}")
+            false
+        }
+    }
+
     fun close() {
         try {
             if (PermissionHelper.hasBluetoothConnect(context)) {
@@ -83,32 +221,47 @@ class GattBatteryReader(
         } finally {
             gatt = null
             pendingReads.clear()
+            pendingNotifyReadChar = null
+            onConnectionStateChanged(false)
         }
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                onConnectionStateChanged(true)
+                log("INFO", "GATT", "", "Connected — discovering services...")
                 gatt.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                onConnectionStateChanged(false)
                 if (status != BluetoothGatt.GATT_SUCCESS) {
-                    onConnectionError("BLE GATT unavailable (code $status). Falling back to Classic BT metadata.")
+                    val hint = if (status == 147) "timeout (Classic BT only)" else "code $status"
+                    log("ERR", "GATT", "", "Disconnected: $hint")
+                    onConnectionError("BLE GATT unavailable ($hint). Using Classic BT HFP fallback.")
+                } else {
+                    log("INFO", "GATT", "", "Disconnected cleanly")
                 }
             }
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
+                log("ERR", "GATT", "", "Service discovery failed (code $status)")
                 onConnectionError("Service discovery failed (code $status).")
                 return
             }
 
             var hasKnownAncCharacteristic = false
             pendingReads.clear()
+            characteristicMap.clear()
 
             val mappedServices = gatt.services.map { service ->
+                val svcUuidStr = service.uuid.toString().lowercase()
                 val chars = service.characteristics.map { ch ->
                     val uuidStr = ch.uuid.toString().lowercase()
+                    val key = charKey(svcUuidStr, uuidStr)
+                    characteristicMap[key] = ch
+
                     if (KNOWN_ANC_CHARACTERISTIC_UUIDS.contains(uuidStr)) {
                         hasKnownAncCharacteristic = true
                     }
@@ -117,14 +270,23 @@ class GattBatteryReader(
                     } else if (ch.uuid == DEVICE_NAME_CHAR_UUID || ch.uuid == MANUFACTURER_NAME_CHAR_UUID) {
                         pendingReads.addLast(ch)
                     }
+
+                    val props = ch.properties
                     GattCharacteristicInfo(
                         uuid = uuidStr,
-                        propertiesLabel = formatProperties(ch.properties),
-                        cachedValuePreview = cachedValuePreviews[uuidStr]
+                        serviceUuid = svcUuidStr,
+                        propertiesLabel = formatProperties(props),
+                        cachedValuePreview = cachedValuePreviews[key],
+                        isReadable = (props and BluetoothGattCharacteristic.PROPERTY_READ) != 0,
+                        isWritable = (props and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0,
+                        isWriteNoResponse = (props and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0,
+                        isNotifiable = (props and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0 ||
+                            (props and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0,
+                        notificationsEnabled = notifyEnabledKeys.contains(key)
                     )
                 }
                 GattServiceInfo(
-                    serviceUuid = service.uuid.toString().lowercase(),
+                    serviceUuid = svcUuidStr,
                     label = labelForService(service.uuid),
                     characteristics = chars
                 )
@@ -137,7 +299,8 @@ class GattBatteryReader(
                 NoiseControlSupport.UNSUPPORTED_GENERIC_HARDWARE
             }
 
-            onServicesInspected(inspectedServices, detectedNoiseSupport)
+            log("INFO", "GATT", "", "Discovered ${mappedServices.size} services")
+            publishServices()
             readNextCharacteristic(gatt)
         }
 
@@ -151,7 +314,9 @@ class GattBatteryReader(
                 handleCharacteristicBytes(
                     gatt,
                     characteristic,
-                    if (status == BluetoothGatt.GATT_SUCCESS) characteristic.value else null
+                    if (status == BluetoothGatt.GATT_SUCCESS) characteristic.value else null,
+                    direction = "RX",
+                    advanceQueue = true
                 )
             }
         }
@@ -165,7 +330,52 @@ class GattBatteryReader(
             handleCharacteristicBytes(
                 gatt,
                 characteristic,
-                if (status == BluetoothGatt.GATT_SUCCESS) value else null
+                if (status == BluetoothGatt.GATT_SUCCESS) value else null,
+                direction = "RX",
+                advanceQueue = true
+            )
+        }
+
+        override fun onCharacteristicWrite(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int
+        ) {
+            val short = shortUuid(characteristic.uuid.toString())
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                log("INFO", short, "", "Write ACK OK")
+            } else {
+                log("ERR", short, "", "Write failed (status $status)")
+            }
+        }
+
+        @Deprecated("Used on API < 33")
+        override fun onCharacteristicChanged(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic
+        ) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                handleCharacteristicBytes(
+                    gatt,
+                    characteristic,
+                    characteristic.value,
+                    direction = "NOTIFY",
+                    advanceQueue = false
+                )
+            }
+        }
+
+        override fun onCharacteristicChanged(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray
+        ) {
+            handleCharacteristicBytes(
+                gatt,
+                characteristic,
+                value,
+                direction = "NOTIFY",
+                advanceQueue = false
             )
         }
 
@@ -188,56 +398,77 @@ class GattBatteryReader(
     private fun handleCharacteristicBytes(
         gatt: BluetoothGatt,
         characteristic: BluetoothGattCharacteristic,
-        value: ByteArray?
+        value: ByteArray?,
+        direction: String,
+        advanceQueue: Boolean
     ) {
+        val svcUuidStr = characteristic.service?.uuid?.toString()?.lowercase().orEmpty()
         val uuidStr = characteristic.uuid.toString().lowercase()
+        val key = charKey(svcUuidStr, uuidStr)
+
         if (value != null && value.isNotEmpty()) {
-            when (characteristic.uuid) {
+            val hex = value.toHexString()
+            val preview = when (characteristic.uuid) {
                 BATTERY_LEVEL_CHAR_UUID -> {
                     val level = (value[0].toInt() and 0xFF).coerceIn(0, 100)
                     val descriptorHint = characteristic.getDescriptor(PRESENTATION_FORMAT_UUID)
                         ?.uuid?.toString().orEmpty()
-                    val key = "${characteristic.instanceId}:$descriptorHint"
-                    batteryReadings.add(key to level)
-                    cachedValuePreviews[uuidStr] = "$level%"
+                    val readingKey = "${characteristic.instanceId}:$descriptorHint"
+                    // Update existing reading for this instance if notified again
+                    val existingIdx = batteryReadings.indexOfFirst { it.first == readingKey }
+                    if (existingIdx >= 0) {
+                        batteryReadings[existingIdx] = readingKey to level
+                    } else {
+                        batteryReadings.add(readingKey to level)
+                    }
                     publishBatteryReadings()
+                    "$level%"
                 }
                 DEVICE_NAME_CHAR_UUID, MANUFACTURER_NAME_CHAR_UUID -> {
-                    val text = value.toString(Charsets.UTF_8).trim()
-                    if (text.isNotEmpty()) {
-                        cachedValuePreviews[uuidStr] = text
-                    }
+                    value.toString(Charsets.UTF_8).trim().ifEmpty { hex }
                 }
+                else -> hex
             }
-
-            // Refresh inspector preview
-            inspectedServices = inspectedServices.map { service ->
-                service.copy(
-                    characteristics = service.characteristics.map { ch ->
-                        val preview = cachedValuePreviews[ch.uuid]
-                        if (preview != null) ch.copy(cachedValuePreview = preview) else ch
-                    }
-                )
-            }
-            onServicesInspected(inspectedServices, detectedNoiseSupport)
+            cachedValuePreviews[key] = preview
+            log(direction, shortUuid(uuidStr), hex, if (preview != hex) preview else "")
+            publishServices()
         }
-        readNextCharacteristic(gatt)
+        if (advanceQueue) {
+            readNextCharacteristic(gatt)
+        }
+    }
+
+    private fun publishServices() {
+        inspectedServices = inspectedServices.map { service ->
+            service.copy(
+                characteristics = service.characteristics.map { ch ->
+                    val key = charKey(service.serviceUuid, ch.uuid)
+                    ch.copy(
+                        cachedValuePreview = cachedValuePreviews[key] ?: ch.cachedValuePreview,
+                        notificationsEnabled = notifyEnabledKeys.contains(key)
+                    )
+                }
+            )
+        }
+        onServicesInspected(inspectedServices, detectedNoiseSupport)
     }
 
     private fun readNextCharacteristic(gatt: BluetoothGatt) {
         val next = pendingReads.removeFirstOrNull() ?: return
         try {
-            // Enable notify if battery characteristic supports it; wait for onDescriptorWrite before reading
             if (next.uuid == BATTERY_LEVEL_CHAR_UUID &&
                 (next.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
             ) {
                 val cccd = next.getDescriptor(CCCD_UUID)
                 if (cccd != null) {
+                    val svcUuidStr = next.service?.uuid?.toString()?.lowercase().orEmpty()
+                    val key = charKey(svcUuidStr, next.uuid.toString().lowercase())
                     gatt.setCharacteristicNotification(next, true)
+                    notifyEnabledKeys.add(key)
                     pendingNotifyReadChar = next
                     val writeStarted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) ==
-                            android.bluetooth.BluetoothStatusCodes.SUCCESS
+                            BluetoothStatusCodes.SUCCESS
                     } else {
                         @Suppress("DEPRECATION")
                         cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
@@ -283,6 +514,24 @@ class GattBatteryReader(
         onBatteryUpdate(state)
     }
 
+    private fun log(direction: String, uuidShort: String, hexPayload: String, note: String) {
+        onLogEntry(
+            GattLogEntry(
+                timestampMillis = System.currentTimeMillis(),
+                direction = direction,
+                uuidShort = uuidShort,
+                hexPayload = hexPayload,
+                note = note
+            )
+        )
+    }
+
+    private fun charKey(serviceUuid: String, charUuid: String): String =
+        "${serviceUuid.lowercase()}|${charUuid.lowercase()}"
+
+    private fun shortUuid(uuid: String): String =
+        if (uuid.length >= 8) "0x${uuid.substring(4, 8).uppercase()}" else uuid.uppercase()
+
     private fun formatProperties(props: Int): String {
         val labels = mutableListOf<String>()
         if ((props and BluetoothGattCharacteristic.PROPERTY_READ) != 0) labels += "READ"
@@ -321,5 +570,24 @@ class GattBatteryReader(
 
         // Reserved for verified open ANC control characteristics (most generic replicas do NOT expose these)
         val KNOWN_ANC_CHARACTERISTIC_UUIDS: Set<String> = emptySet()
+
+        fun parseHexString(input: String): ByteArray? {
+            val cleaned = input
+                .replace("0x", "", ignoreCase = true)
+                .replace(",", "")
+                .replace(":", "")
+                .replace("-", "")
+                .replace("\\s+".toRegex(), "")
+                .trim()
+            if (cleaned.isEmpty() || cleaned.length % 2 != 0) return null
+            return runCatching {
+                ByteArray(cleaned.length / 2) { i ->
+                    cleaned.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+                }
+            }.getOrNull()
+        }
+
+        private fun ByteArray.toHexString(): String =
+            joinToString(" ") { byte -> "%02X".format(byte.toInt() and 0xFF) }
     }
 }

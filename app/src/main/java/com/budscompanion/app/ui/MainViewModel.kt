@@ -5,17 +5,18 @@ import android.bluetooth.BluetoothDevice
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.budscompanion.app.BudsApplication
+import com.budscompanion.app.audio.AmbientPassThroughManager
 import com.budscompanion.app.audio.AudioEqualizerManager
 import com.budscompanion.app.audio.FindEarbudsManager
 import com.budscompanion.app.bluetooth.BluetoothController
 import com.budscompanion.app.bluetooth.PermissionHelper
-import com.budscompanion.app.data.BatterySource
 import com.budscompanion.app.data.BatteryState
 import com.budscompanion.app.data.BudColorTheme
 import com.budscompanion.app.data.ConnectionStatus
 import com.budscompanion.app.data.DiscoveredDevice
 import com.budscompanion.app.data.EqPreset
 import com.budscompanion.app.data.EqualizerState
+import com.budscompanion.app.data.GattLogEntry
 import com.budscompanion.app.data.GattServiceInfo
 import com.budscompanion.app.data.LastKnownLocation
 import com.budscompanion.app.data.NoiseControlMode
@@ -48,8 +49,12 @@ data class BudsUiState(
     val pairedDevices: List<DiscoveredDevice> = emptyList(),
     val scannedDevices: List<DiscoveredDevice> = emptyList(),
     val gattServices: List<GattServiceInfo> = emptyList(),
+    val gattConnected: Boolean = false,
+    val gattLogs: List<GattLogEntry> = emptyList(),
+    val classicSdpUuids: List<String> = emptyList(),
     val noiseMode: NoiseControlMode = NoiseControlMode.OFF,
     val ambientLevel: Int = 60,
+    val ambientPassThroughActive: Boolean = false,
     val voiceDetectEnabled: Boolean = false,
     val noiseSupport: NoiseControlSupport = NoiseControlSupport.UNKNOWN,
     val equalizer: EqualizerState = EqualizerState(),
@@ -79,6 +84,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val bluetoothController = BluetoothController(application)
     val equalizerManager = AudioEqualizerManager()
     val findEarbudsManager = FindEarbudsManager(application)
+    val ambientPassThroughManager = AmbientPassThroughManager(application)
     private val locationTracker = LocationTracker(application)
 
     private val _permissions = MutableStateFlow(PermissionHelper.status(application))
@@ -154,6 +160,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             name = event.deviceName,
                             connected = false
                         )
+                        ambientPassThroughManager.stop()
                         findEarbudsManager.refreshAudioRoute()
                     }
                     "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED" -> {
@@ -247,35 +254,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         FindGroup(loc, ringing, btOut, outName, touchRunning)
     }
 
+    private val gattDiagnosticsFlow = combine(
+        bluetoothController.gattConnected,
+        bluetoothController.gattLogs,
+        bluetoothController.classicSdpUuids,
+        ambientPassThroughManager.isActive,
+        ambientPassThroughManager.statusMessage
+    ) { gattConn, gattLogs, sdpUuids, passActive, passMsg ->
+        GattDiagnosticsGroup(gattConn, gattLogs, sdpUuids, passActive, passMsg)
+    }
+
     val uiState: StateFlow<BudsUiState> = combine(
         _permissions,
         bluetoothGroupFlow,
-        scanGattGroupFlow,
+        combine(scanGattGroupFlow, gattDiagnosticsFlow) { scanGatt, diag -> scanGatt to diag },
         combine(equalizerManager.state, _touchConfig, settingsGroupFlow) { eq, touch, settings ->
             Triple(eq, touch, settings)
         },
         combine(dialogGroupFlow, findGroupFlow, _lastSavedName) { dialogs, find, savedName ->
             Triple(dialogs, find, savedName)
         }
-    ) { perms, bt, scanGatt, audioAndSettings, dialogsAndFind ->
+    ) { perms, bt, scanGattAndDiag, audioAndSettings, dialogsAndFind ->
+        val (scanGatt, diag) = scanGattAndDiag
         val (eq, touch, settings) = audioAndSettings
         val (dialogs, find, savedName) = dialogsAndFind
 
-        val effectiveConnected = bt.device != null || settings.samplePreviewMode
-        val effectiveStatus = if (settings.samplePreviewMode && bt.device == null) {
-            ConnectionStatus.CONNECTED
-        } else bt.status
+        val effectiveConnected = bt.device != null
+        val effectiveStatus = bt.status
 
-        val effectiveBattery = if (settings.samplePreviewMode && !bt.battery.hasAnyReading) {
-            BatteryState(
-                leftPercent = 92,
-                rightPercent = 88,
-                casePercent = 64,
-                combinedPercent = 90,
-                source = BatterySource.SAMPLE_PREVIEW,
-                updatedAtMillis = System.currentTimeMillis()
-            )
-        } else bt.battery
+        // Never show hardcoded mock battery percentages — only real BLE GATT or Classic BT readings
+        val effectiveBattery = bt.battery
 
         val effectiveName = bt.device?.name
             ?: savedName
@@ -298,8 +306,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pairedDevices = scanGatt.pairedDevices,
             scannedDevices = scanGatt.scannedDevices,
             gattServices = scanGatt.gattServices,
+            gattConnected = diag.gattConnected,
+            gattLogs = diag.gattLogs,
+            classicSdpUuids = diag.classicSdpUuids,
             noiseMode = settings.noiseMode,
             ambientLevel = settings.ambientLevel,
+            ambientPassThroughActive = diag.ambientPassThroughActive,
             voiceDetectEnabled = settings.voiceDetectEnabled,
             noiseSupport = effectiveNoiseSupport,
             equalizer = eq,
@@ -318,7 +330,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showGattInspectorSheet = dialogs.showGattInspectorSheet,
             showWearableSwitcherSheet = dialogs.showWearableSwitcherSheet,
             showSearchDialog = dialogs.showSearchDialog,
-            statusBanner = dialogs.manualNotice ?: scanGatt.btMessage
+            statusBanner = dialogs.manualNotice ?: diag.ambientStatusMessage ?: scanGatt.btMessage
         )
     }.stateIn(
         scope = viewModelScope,
@@ -416,11 +428,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefs.saveNoiseSettings(mode, _ambientLevel.value)
         }
+        if (mode != NoiseControlMode.AMBIENT && ambientPassThroughManager.isActive.value) {
+            ambientPassThroughManager.stop()
+        }
     }
 
     fun setAmbientLevel(level: Int) {
+        ambientPassThroughManager.setLevel(level)
         viewModelScope.launch {
             prefs.saveNoiseSettings(_noiseMode.value, level)
+        }
+    }
+
+    fun toggleAmbientPassThrough() {
+        if (ambientPassThroughManager.isActive.value) {
+            ambientPassThroughManager.stop()
+        } else {
+            val started = ambientPassThroughManager.start(_ambientLevel.value)
+            if (started) {
+                viewModelScope.launch { prefs.saveNoiseSettings(NoiseControlMode.AMBIENT, _ambientLevel.value) }
+            }
+        }
+    }
+
+    fun readGattCharacteristic(serviceUuid: String, charUuid: String) {
+        bluetoothController.readGattCharacteristic(serviceUuid, charUuid)
+    }
+
+    fun toggleGattNotify(serviceUuid: String, charUuid: String, enable: Boolean) {
+        bluetoothController.toggleGattNotify(serviceUuid, charUuid, enable)
+    }
+
+    fun writeGattHex(serviceUuid: String, charUuid: String, hex: String, withoutResponse: Boolean) {
+        bluetoothController.writeGattHex(serviceUuid, charUuid, hex, withoutResponse)
+    }
+
+    fun clearGattLogs() {
+        bluetoothController.clearGattLogs()
+    }
+
+    fun reattachEqualizer() {
+        equalizerManager.reattach()
+        _manualNotice.value = if (equalizerManager.state.value.isAvailable) {
+            "Equalizer re-attached to global audio output."
+        } else {
+            "Equalizer still restricted. Play audio or disable Dolby Atmos, then retry."
         }
     }
 
@@ -500,6 +552,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearBanner() {
         _manualNotice.value = null
+        ambientPassThroughManager.clearStatus()
         bluetoothController.clearStatusMessage()
     }
 
@@ -520,6 +573,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         bluetoothController.stop()
         equalizerManager.release()
         findEarbudsManager.release()
+        ambientPassThroughManager.release()
     }
 
     private data class BluetoothGroup(
@@ -563,5 +617,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val bluetoothOutputActive: Boolean,
         val activeAudioOutputName: String,
         val touchServiceRunning: Boolean
+    )
+
+    private data class GattDiagnosticsGroup(
+        val gattConnected: Boolean,
+        val gattLogs: List<GattLogEntry>,
+        val classicSdpUuids: List<String>,
+        val ambientPassThroughActive: Boolean,
+        val ambientStatusMessage: String?
     )
 }

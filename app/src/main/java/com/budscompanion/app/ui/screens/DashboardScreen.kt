@@ -90,6 +90,8 @@ fun DashboardScreen(
     onOpenSwitcherSheet: () -> Unit,
     onSelectNoiseMode: (NoiseControlMode) -> Unit,
     onAmbientLevelChange: (Int) -> Unit,
+    onToggleAmbientPassThrough: () -> Unit,
+    onOpenGattInspector: () -> Unit,
     onToggleVoiceDetect: (Boolean) -> Unit,
     onToggleTouchControls: (Boolean) -> Unit,
     onOpenTouchControls: () -> Unit,
@@ -309,6 +311,67 @@ fun DashboardScreen(
                                     inactiveTrackColor = OneUiBorder
                                 )
                             )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(OneUiSurfaceElevated)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Phone mic pass-through",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = TextPrimary
+                                    )
+                                    Text(
+                                        text = if (state.ambientPassThroughActive) {
+                                            "Streaming live mic → Bluetooth"
+                                        } else {
+                                            "Software ambient fallback via mic"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (state.ambientPassThroughActive) BatteryGreen else TextSecondary
+                                    )
+                                }
+                                Switch(
+                                    checked = state.ambientPassThroughActive,
+                                    onCheckedChange = { onToggleAmbientPassThrough() },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = OneUiBlue,
+                                        uncheckedThumbColor = Color(0xFF9C9CA6),
+                                        uncheckedTrackColor = Color(0xFF323238),
+                                        uncheckedBorderColor = Color.Transparent
+                                    )
+                                )
+                            }
+                            TextButton(
+                                onClick = onOpenGattInspector,
+                                modifier = Modifier.align(Alignment.End)
+                            ) {
+                                Text("Scan GATT for HW ANC", color = OneUiBlue, fontSize = 12.sp)
+                            }
+                        } else if (state.noiseMode == NoiseControlMode.ANC) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Generic earbuds may switch ANC on-stem only.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = onOpenGattInspector) {
+                                    Text("GATT Probe", color = OneUiBlue, fontSize = 12.sp)
+                                }
+                            }
                         }
                     }
                 }

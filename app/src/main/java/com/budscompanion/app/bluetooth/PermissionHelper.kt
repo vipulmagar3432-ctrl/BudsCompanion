@@ -46,17 +46,21 @@ object PermissionHelper {
             true
         }
 
+        val recordAudioGranted = has(context, Manifest.permission.RECORD_AUDIO)
+
         return PermissionStatus(
             bluetoothScan = scanGranted,
             bluetoothConnect = connectGranted,
             location = locationGranted,
-            notifications = notificationsGranted
+            notifications = notificationsGranted,
+            recordAudio = recordAudioGranted
         )
     }
 
     fun hasBluetoothConnect(context: Context): Boolean = status(context).bluetoothConnect
     fun hasBluetoothScan(context: Context): Boolean = status(context).bluetoothScan
     fun hasLocation(context: Context): Boolean = status(context).location
+    fun hasRecordAudio(context: Context): Boolean = status(context).recordAudio
 
     private fun has(context: Context, permission: String): Boolean {
         return ContextCompat.checkSelfPermission(context, permission) ==

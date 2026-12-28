@@ -28,6 +28,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +57,7 @@ fun EqualizerScreen(
     formatDb: (Float) -> String,
     onBack: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
+    onReattach: () -> Unit,
     onSelectPreset: (EqPreset) -> Unit,
     onBandLevelChange: (Int, Float) -> Unit,
     onBassBoostChange: (Int) -> Unit
@@ -86,8 +88,19 @@ fun EqualizerScreen(
         // Preset selector card
         item {
             OneUiCard {
-                Text("Sound Modes", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(2.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Sound Modes", style = MaterialTheme.typography.titleMedium)
+                    TextButton(onClick = onReattach) {
+                        Text(
+                            text = if (eqState.isAvailable) "Re-attach" else "Re-attach EQ",
+                            color = OneUiBlue
+                        )
+                    }
+                }
                 Text(eqState.statusNote, style = MaterialTheme.typography.bodySmall)
                 Spacer(modifier = Modifier.height(12.dp))
 

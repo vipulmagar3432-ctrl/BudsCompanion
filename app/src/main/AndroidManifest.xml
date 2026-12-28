@@ -33,8 +33,9 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 
-    <!-- Audio routing & Equalizer / Ring tone -->
+    <!-- Audio routing & Equalizer / Ring tone / Phone Mic Ambient Pass-Through -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- Notifications (Android 13+) for Auto Connection Pop-up & Touch Mapper Service -->
     <uses-permission
