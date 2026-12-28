@@ -157,6 +157,9 @@ private fun BudsCompanionApp(viewModel: MainViewModel) {
                     onSelectColorTheme = { viewModel.setBudColorTheme(it) },
                     onToggleAutoPopup = { viewModel.setAutoPopupEnabled(it) },
                     onToggleSampleMode = { viewModel.setSamplePreviewMode(it) },
+                    onToggleAdvScan = { viewModel.togglePassiveAdvScan() },
+                    onClearAdvLogs = { viewModel.clearAdvLogs() },
+                    onSetManualCaseBattery = { pct, chg -> viewModel.setManualCaseBattery(pct, chg) },
                     onPreviewPopup = { viewModel.openPopupPreview() }
                 )
             }

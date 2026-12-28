@@ -37,6 +37,8 @@ class GattBatteryReader(
 ) {
     private var gatt: BluetoothGatt? = null
     private val pendingReads = ArrayDeque<BluetoothGattCharacteristic>()
+    private val pendingDescriptorReads = ArrayDeque<BluetoothGattDescriptor>()
+    private val presentationFormatDescriptions = mutableMapOf<Int, Int>() // char instanceId -> 0x2904 description uint16
     private var pendingNotifyReadChar: BluetoothGattCharacteristic? = null
     private val batteryReadings = mutableListOf<Pair<String, Int>>()
     private val cachedValuePreviews = mutableMapOf<String, String>()
@@ -56,6 +58,8 @@ class GattBatteryReader(
         notifyEnabledKeys.clear()
         characteristicMap.clear()
         pendingReads.clear()
+        pendingDescriptorReads.clear()
+        presentationFormatDescriptions.clear()
 
         log("INFO", "GATT", "", "Connecting to ${device.address} (TRANSPORT_LE)...")
         gatt = device.connectGatt(
@@ -267,6 +271,9 @@ class GattBatteryReader(
                     }
                     if (service.uuid == BATTERY_SERVICE_UUID && ch.uuid == BATTERY_LEVEL_CHAR_UUID) {
                         pendingReads.addLast(ch)
+                        ch.getDescriptor(PRESENTATION_FORMAT_UUID)?.let { fmtDesc ->
+                            pendingDescriptorReads.addLast(fmtDesc)
+                        }
                     } else if (ch.uuid == DEVICE_NAME_CHAR_UUID || ch.uuid == MANUFACTURER_NAME_CHAR_UUID) {
                         pendingReads.addLast(ch)
                     }
@@ -393,6 +400,52 @@ class GattBatteryReader(
                 readNextCharacteristic(gatt)
             }
         }
+
+        @Deprecated("Used on API < 33")
+        override fun onDescriptorRead(
+            gatt: BluetoothGatt,
+            descriptor: BluetoothGattDescriptor,
+            status: Int
+        ) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                handleDescriptorBytes(
+                    gatt,
+                    descriptor,
+                    if (status == BluetoothGatt.GATT_SUCCESS) descriptor.value else null
+                )
+            }
+        }
+
+        override fun onDescriptorRead(
+            gatt: BluetoothGatt,
+            descriptor: BluetoothGattDescriptor,
+            status: Int,
+            value: ByteArray
+        ) {
+            handleDescriptorBytes(
+                gatt,
+                descriptor,
+                if (status == BluetoothGatt.GATT_SUCCESS) value else null
+            )
+        }
+    }
+
+    private fun handleDescriptorBytes(
+        gatt: BluetoothGatt,
+        descriptor: BluetoothGattDescriptor,
+        value: ByteArray?
+    ) {
+        if (descriptor.uuid == PRESENTATION_FORMAT_UUID && value != null && value.size >= 7) {
+            // Bluetooth SIG Characteristic Presentation Format (0x2904): description uint16 LE at bytes 5..6
+            val desc = (value[5].toInt() and 0xFF) or ((value[6].toInt() and 0xFF) shl 8)
+            val instId = descriptor.characteristic?.instanceId ?: -1
+            if (instId >= 0) {
+                presentationFormatDescriptions[instId] = desc
+            }
+            log("RX", "0x2904", value.toHexString(), "Format desc=0x%04X (inst=$instId)".format(desc))
+            publishBatteryReadings()
+        }
+        readNextCharacteristic(gatt)
     }
 
     private fun handleCharacteristicBytes(
@@ -454,7 +507,11 @@ class GattBatteryReader(
     }
 
     private fun readNextCharacteristic(gatt: BluetoothGatt) {
-        val next = pendingReads.removeFirstOrNull() ?: return
+        val next = pendingReads.removeFirstOrNull() ?: run {
+            val nextDesc = pendingDescriptorReads.removeFirstOrNull() ?: return
+            runCatching { gatt.readDescriptor(nextDesc) }
+            return
+        }
         try {
             if (next.uuid == BATTERY_LEVEL_CHAR_UUID &&
                 (next.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
@@ -486,30 +543,59 @@ class GattBatteryReader(
     }
 
     private fun publishBatteryReadings() {
-        val values = batteryReadings.map { it.second }
-        if (values.isEmpty()) return
+        if (batteryReadings.isEmpty()) return
 
-        val state = when {
-            values.size >= 3 -> BatteryState(
-                leftPercent = values[0],
-                rightPercent = values[1],
-                casePercent = values[2],
-                combinedPercent = (values[0] + values[1]) / 2,
+        var left: Int? = null
+        var right: Int? = null
+        var caseLevel: Int? = null
+        val fallbackList = mutableListOf<Int>()
+
+        // Use 0x2904 Presentation Format description codes when present (Bluetooth SIG Namespace)
+        for ((readingKey, level) in batteryReadings) {
+            val instId = readingKey.substringBefore(":").toIntOrNull() ?: -1
+            val desc = presentationFormatDescriptions[instId]
+            when (desc) {
+                DESC_LEFT, DESC_PRIMARY_LEFT -> left = level
+                DESC_RIGHT, DESC_PRIMARY_RIGHT -> right = level
+                DESC_CASE, DESC_MAIN_CASE -> caseLevel = level.takeIf { it > 0 }
+                else -> fallbackList.add(level)
+            }
+        }
+
+        val state = if (left != null || right != null || caseLevel != null) {
+            val avg = listOfNotNull(left, right).takeIf { it.isNotEmpty() }?.average()?.toInt()
+            BatteryState(
+                leftPercent = left ?: fallbackList.getOrNull(0),
+                rightPercent = right ?: fallbackList.getOrNull(1),
+                casePercent = caseLevel ?: fallbackList.getOrNull(2)?.takeIf { it > 0 },
+                combinedPercent = avg ?: fallbackList.firstOrNull(),
                 source = BatterySource.GATT_BATTERY_SERVICE,
                 updatedAtMillis = System.currentTimeMillis()
             )
-            values.size == 2 -> BatteryState(
-                leftPercent = values[0],
-                rightPercent = values[1],
-                combinedPercent = (values[0] + values[1]) / 2,
-                source = BatterySource.GATT_BATTERY_SERVICE,
-                updatedAtMillis = System.currentTimeMillis()
-            )
-            else -> BatteryState(
-                combinedPercent = values[0],
-                source = BatterySource.GATT_BATTERY_SERVICE,
-                updatedAtMillis = System.currentTimeMillis()
-            )
+        } else {
+            val values = batteryReadings.map { it.second }
+            when {
+                values.size >= 3 -> BatteryState(
+                    leftPercent = values[0],
+                    rightPercent = values[1],
+                    casePercent = values[2].takeIf { it > 0 },
+                    combinedPercent = (values[0] + values[1]) / 2,
+                    source = BatterySource.GATT_BATTERY_SERVICE,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+                values.size == 2 -> BatteryState(
+                    leftPercent = values[0],
+                    rightPercent = values[1],
+                    combinedPercent = (values[0] + values[1]) / 2,
+                    source = BatterySource.GATT_BATTERY_SERVICE,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+                else -> BatteryState(
+                    combinedPercent = values[0],
+                    source = BatterySource.GATT_BATTERY_SERVICE,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+            }
         }
         onBatteryUpdate(state)
     }
@@ -570,6 +656,14 @@ class GattBatteryReader(
 
         // Reserved for verified open ANC control characteristics (most generic replicas do NOT expose these)
         val KNOWN_ANC_CHARACTERISTIC_UUIDS: Set<String> = emptySet()
+
+        // Bluetooth SIG 0x2904 descriptor description values used by multi-battery TWS earbuds
+        private const val DESC_LEFT = 0x010D
+        private const val DESC_RIGHT = 0x010E
+        private const val DESC_CASE = 0x0101
+        private const val DESC_PRIMARY_LEFT = 0x0001
+        private const val DESC_PRIMARY_RIGHT = 0x0002
+        private const val DESC_MAIN_CASE = 0x0003
 
         fun parseHexString(input: String): ByteArray? {
             val cleaned = input

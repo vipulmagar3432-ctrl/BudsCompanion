@@ -1,7 +1,6 @@
 package com.budscompanion.app.bluetooth
 
 import android.annotation.SuppressLint
-import android.app.PendingIntent
 import android.bluetooth.BluetoothA2dp
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothHeadset
@@ -10,13 +9,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import com.budscompanion.app.BluetoothBroadcastEvent
 import com.budscompanion.app.BudsApplication
-import com.budscompanion.app.MainActivity
-import com.budscompanion.app.R
 import com.budscompanion.app.location.LocationTracker
+import com.budscompanion.app.service.PopupOverlayService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -43,16 +39,16 @@ class BluetoothConnectionReceiver : BroadcastReceiver() {
 
         when (action) {
             BluetoothDevice.ACTION_ACL_CONNECTED -> {
+                app.updateLiveDevice(deviceName ?: "Bluetooth Earbuds", connected = true)
                 app.emitBluetoothEvent(BluetoothBroadcastEvent(action, deviceName, deviceAddress))
                 val pendingResult = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
                         val autoPopup = app.preferences.autoPopupEnabled.first()
                         if (autoPopup) {
-                            showConnectionNotification(
+                            PopupOverlayService.show(
                                 context = context,
-                                deviceName = deviceName ?: "Bluetooth Earbuds",
-                                deviceAddress = deviceAddress.orEmpty()
+                                deviceName = deviceName ?: "Bluetooth Earbuds"
                             )
                         }
                     } finally {
@@ -62,6 +58,7 @@ class BluetoothConnectionReceiver : BroadcastReceiver() {
             }
 
             BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
+                app.updateLiveDevice(deviceName ?: app.liveDeviceName.value, connected = false)
                 app.emitBluetoothEvent(BluetoothBroadcastEvent(action, deviceName, deviceAddress))
                 val pendingResult = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
@@ -102,42 +99,6 @@ class BluetoothConnectionReceiver : BroadcastReceiver() {
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun showConnectionNotification(
-        context: Context,
-        deviceName: String,
-        deviceAddress: String
-    ) {
-        if (!PermissionHelper.status(context).notifications) return
-
-        val openIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(BudsApplication.EXTRA_SHOW_POPUP, true)
-            putExtra(BudsApplication.EXTRA_DEVICE_NAME, deviceName)
-            putExtra(BudsApplication.EXTRA_DEVICE_ADDRESS, deviceAddress)
-        }
-
-        val pendingIntent = PendingIntent.getActivity(
-            context,
-            NOTIFICATION_ID_CONNECTED,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val notification = NotificationCompat.Builder(context, BudsApplication.CHANNEL_CONNECTION)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("$deviceName connected")
-            .setContentText("Tap to view battery levels, EQ, and noise controls")
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
-            .build()
-
-        runCatching {
-            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_CONNECTED, notification)
-        }
-    }
-
     private fun extractDevice(intent: Intent): BluetoothDevice? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
@@ -150,6 +111,5 @@ class BluetoothConnectionReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_BATTERY_LEVEL_CHANGED = "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED"
         const val EXTRA_BATTERY_LEVEL = "android.bluetooth.device.extra.BATTERY_LEVEL"
-        private const val NOTIFICATION_ID_CONNECTED = 1001
     }
 }

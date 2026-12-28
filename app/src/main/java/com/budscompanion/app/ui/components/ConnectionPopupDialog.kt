@@ -81,26 +81,7 @@ fun ConnectionPopupDialog(
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    BatteryBadge(
-                        label = "LEFT",
-                        percent = battery.effectiveLeft,
-                        modifier = Modifier.weight(1f)
-                    )
-                    BatteryBadge(
-                        label = "RIGHT",
-                        percent = battery.effectiveRight,
-                        modifier = Modifier.weight(1f)
-                    )
-                    BatteryBadge(
-                        label = "CASE",
-                        percent = battery.casePercent,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                SmartBatteryRow(battery = battery)
 
                 Spacer(modifier = Modifier.height(20.dp))
                 Row(

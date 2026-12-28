@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import com.budscompanion.app.data.BatteryState
 import com.budscompanion.app.data.BudsPreferences
 import com.budscompanion.app.data.TouchEventLog
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -34,6 +35,16 @@ class BudsApplication : Application() {
     private val _touchServiceRunning = MutableStateFlow(false)
     val touchServiceRunning: StateFlow<Boolean> = _touchServiceRunning.asStateFlow()
 
+    // Shared live battery & device state consumed identically by DashboardScreen & PopupOverlayService
+    private val _liveBattery = MutableStateFlow(BatteryState())
+    val liveBattery: StateFlow<BatteryState> = _liveBattery.asStateFlow()
+
+    private val _liveDeviceName = MutableStateFlow("Galaxy Buds2 Pro")
+    val liveDeviceName: StateFlow<String> = _liveDeviceName.asStateFlow()
+
+    private val _liveConnected = MutableStateFlow(false)
+    val liveConnected: StateFlow<Boolean> = _liveConnected.asStateFlow()
+
     override fun onCreate() {
         super.onCreate()
         preferences = BudsPreferences(this)
@@ -50,6 +61,15 @@ class BudsApplication : Application() {
 
     fun setTouchServiceRunning(running: Boolean) {
         _touchServiceRunning.value = running
+    }
+
+    fun updateLiveBattery(state: BatteryState) {
+        _liveBattery.value = state
+    }
+
+    fun updateLiveDevice(name: String, connected: Boolean) {
+        _liveDeviceName.value = name
+        _liveConnected.value = connected
     }
 
     private fun createNotificationChannels() {

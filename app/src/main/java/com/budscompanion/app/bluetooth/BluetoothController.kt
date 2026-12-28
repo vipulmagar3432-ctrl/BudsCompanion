@@ -18,6 +18,7 @@ import android.content.IntentFilter
 import android.os.Build
 import com.budscompanion.app.data.BatterySource
 import com.budscompanion.app.data.BatteryState
+import com.budscompanion.app.data.BleAdvLogEntry
 import com.budscompanion.app.data.ConnectionStatus
 import com.budscompanion.app.data.DiscoveredDevice
 import com.budscompanion.app.data.GattLogEntry
@@ -79,6 +80,10 @@ class BluetoothController(
 
     private val _autoPopupTrigger = MutableStateFlow<DiscoveredDevice?>(null)
     val autoPopupTrigger: StateFlow<DiscoveredDevice?> = _autoPopupTrigger.asStateFlow()
+
+    private val batteryReader = BatteryReader(context)
+    val isAdvScanning: StateFlow<Boolean> = batteryReader.isAdvScanning
+    val advLogs: StateFlow<List<BleAdvLogEntry>> = batteryReader.advLogs
 
     private var a2dpProxy: BluetoothA2dp? = null
     private var headsetProxy: BluetoothHeadset? = null
@@ -189,6 +194,7 @@ class BluetoothController(
             headsetProxy?.let { adapter?.closeProfileProxy(BluetoothProfile.HEADSET, it) }
         } catch (_: Exception) {
         }
+        batteryReader.release()
         gattReader.close()
     }
 
@@ -315,6 +321,34 @@ class BluetoothController(
         gattReader.connectAndInspect(device)
     }
 
+    fun startPassiveAdvScan() {
+        val dev = _connectedDevice.value
+        batteryReader.startPassiveAdvScan(dev?.address, dev?.name)
+    }
+
+    fun stopPassiveAdvScan() {
+        batteryReader.stopPassiveAdvScan()
+    }
+
+    fun clearAdvLogs() {
+        batteryReader.clearAdvLogs()
+    }
+
+    fun setManualCaseBattery(percent: Int?, charging: Boolean) {
+        val current = _batteryState.value
+        _batteryState.value = current.copy(
+            casePercent = percent?.takeIf { it in 1..100 },
+            caseCharging = if (percent != null && percent > 0) charging else false,
+            isManualCaseOverride = percent != null && percent > 0,
+            source = if (current.source == BatterySource.NONE && percent != null) {
+                BatterySource.MANUAL_CASE
+            } else {
+                current.source
+            },
+            updatedAtMillis = System.currentTimeMillis()
+        )
+    }
+
     fun readGattCharacteristic(serviceUuid: String, charUuid: String) {
         gattReader.readCharacteristic(serviceUuid, charUuid)
     }
@@ -375,17 +409,7 @@ class BluetoothController(
         if (level !in 0..100) return
         val currentAddr = _connectedDevice.value?.address
         if (currentAddr == null || currentAddr == address) {
-            val existing = _batteryState.value
-            // Preserve granular L/R/Case readings if already available
-            _batteryState.value = existing.copy(
-                combinedPercent = level,
-                source = if (existing.leftPercent != null || existing.casePercent != null) {
-                    existing.source
-                } else {
-                    BatterySource.BLUETOOTH_BROADCAST
-                },
-                updatedAtMillis = System.currentTimeMillis()
-            )
+            _batteryState.value = batteryReader.mergeBroadcastLevel(_batteryState.value, level)
         }
     }
 
@@ -398,45 +422,23 @@ class BluetoothController(
     }
 
     private fun readMetadataBattery(device: BluetoothDevice) {
-        if (!PermissionHelper.hasBluetoothConnect(context)) return
-
-        var left: Int? = null
-        var right: Int? = null
-        var caseLevel: Int? = null
-        var combined: Int? = null
-
-        // 1. Safe reflection on Android's hidden BluetoothDevice.getBatteryLevel()
-        runCatching {
-            val method = device.javaClass.getMethod("getBatteryLevel")
-            val value = method.invoke(device) as? Int
-            if (value != null && value in 0..100) combined = value
-        }
-
-        // 2. Safe reflection on BluetoothDevice.getMetadata(int) for untethered earbuds (API 29+)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            runCatching {
-                val getMetadata = device.javaClass.getMethod("getMetadata", Int::class.javaPrimitiveType)
-                left = parseMetadataPercent(getMetadata.invoke(device, METADATA_UNTETHERED_LEFT_BATTERY) as? ByteArray)
-                right = parseMetadataPercent(getMetadata.invoke(device, METADATA_UNTETHERED_RIGHT_BATTERY) as? ByteArray)
-                caseLevel = parseMetadataPercent(getMetadata.invoke(device, METADATA_UNTETHERED_CASE_BATTERY) as? ByteArray)
-            }
-        }
-
-        if (left != null || right != null || caseLevel != null || combined != null) {
-            _batteryState.value = BatteryState(
-                leftPercent = left,
-                rightPercent = right,
-                casePercent = caseLevel,
-                combinedPercent = combined,
-                source = BatterySource.BLUETOOTH_METADATA,
-                updatedAtMillis = System.currentTimeMillis()
+        val meta = batteryReader.readClassicMetadataBattery(device) ?: return
+        val current = _batteryState.value
+        // Preserve manual case override or live GATT values if present
+        _batteryState.value = if (current.source == BatterySource.GATT_BATTERY_SERVICE) {
+            current.copy(
+                leftCharging = current.leftCharging || meta.leftCharging,
+                rightCharging = current.rightCharging || meta.rightCharging,
+                caseCharging = current.caseCharging || meta.caseCharging,
+                casePercent = current.validCasePercent ?: meta.validCasePercent
+            )
+        } else {
+            meta.copy(
+                casePercent = if (current.isManualCaseOverride) current.casePercent else meta.casePercent,
+                caseCharging = if (current.isManualCaseOverride) current.caseCharging else meta.caseCharging,
+                isManualCaseOverride = current.isManualCaseOverride
             )
         }
-    }
-
-    private fun parseMetadataPercent(bytes: ByteArray?): Int? {
-        if (bytes == null || bytes.isEmpty()) return null
-        return bytes.toString(Charsets.UTF_8).trim().toIntOrNull()?.takeIf { it in 0..100 }
     }
 
     private fun invokeProfileConnect(proxy: BluetoothProfile?, device: BluetoothDevice): Boolean {
@@ -533,12 +535,5 @@ class BluetoothController(
             @Suppress("DEPRECATION")
             intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
         }
-    }
-
-    companion object {
-        // Android BluetoothDevice metadata keys (AOSP)
-        private const val METADATA_UNTETHERED_LEFT_BATTERY = 10
-        private const val METADATA_UNTETHERED_RIGHT_BATTERY = 11
-        private const val METADATA_UNTETHERED_CASE_BATTERY = 12
     }
 }

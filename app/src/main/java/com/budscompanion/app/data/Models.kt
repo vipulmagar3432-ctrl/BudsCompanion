@@ -19,6 +19,8 @@ enum class BatterySource(val label: String) {
     GATT_BATTERY_SERVICE("BLE GATT 0x180F"),
     BLUETOOTH_METADATA("Classic BT HFP / Metadata"),
     BLUETOOTH_BROADCAST("Battery Broadcast"),
+    BLE_ADVERTISEMENT("BLE Advertisement"),
+    MANUAL_CASE("Manual Case Log"),
     SAMPLE_PREVIEW("Unavailable")
 }
 
@@ -27,17 +29,49 @@ data class BatteryState(
     val rightPercent: Int? = null,
     val casePercent: Int? = null,
     val combinedPercent: Int? = null,
+    val leftCharging: Boolean = false,
+    val rightCharging: Boolean = false,
+    val caseCharging: Boolean = false,
+    val isManualCaseOverride: Boolean = false,
     val source: BatterySource = BatterySource.NONE,
     val updatedAtMillis: Long = 0L
 ) {
     val hasAnyReading: Boolean
-        get() = leftPercent != null || rightPercent != null || casePercent != null || combinedPercent != null
+        get() = leftPercent != null || rightPercent != null || validCasePercent != null || combinedPercent != null
+
+    /** Treat null or bogus 0% placeholder from generic firmware as "not broadcast". */
+    val validCasePercent: Int?
+        get() = casePercent?.takeIf { it > 0 }
+
+    val hasSeparateBuds: Boolean
+        get() = leftPercent != null || rightPercent != null
+
+    val hasSeparateCase: Boolean
+        get() = validCasePercent != null
+
+    val isSingleCombinedOnly: Boolean
+        get() = !hasSeparateBuds && !hasSeparateCase && combinedPercent != null
 
     val effectiveLeft: Int?
         get() = leftPercent ?: combinedPercent
 
     val effectiveRight: Int?
         get() = rightPercent ?: combinedPercent
+
+    val anyCharging: Boolean
+        get() = leftCharging || rightCharging || caseCharging
+}
+
+data class BleAdvLogEntry(
+    val timestampMillis: Long,
+    val deviceName: String,
+    val address: String,
+    val rssi: Int,
+    val manufacturerId: Int,
+    val hexBytes: String
+) {
+    val manufacturerIdHex: String
+        get() = "0x%04X".format(manufacturerId)
 }
 
 data class DiscoveredDevice(

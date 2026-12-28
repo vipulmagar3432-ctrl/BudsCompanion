@@ -11,6 +11,7 @@ import com.budscompanion.app.audio.FindEarbudsManager
 import com.budscompanion.app.bluetooth.BluetoothController
 import com.budscompanion.app.bluetooth.PermissionHelper
 import com.budscompanion.app.data.BatteryState
+import com.budscompanion.app.data.BleAdvLogEntry
 import com.budscompanion.app.data.BudColorTheme
 import com.budscompanion.app.data.ConnectionStatus
 import com.budscompanion.app.data.DiscoveredDevice
@@ -52,6 +53,8 @@ data class BudsUiState(
     val gattConnected: Boolean = false,
     val gattLogs: List<GattLogEntry> = emptyList(),
     val classicSdpUuids: List<String> = emptyList(),
+    val isAdvScanning: Boolean = false,
+    val advLogs: List<BleAdvLogEntry> = emptyList(),
     val noiseMode: NoiseControlMode = NoiseControlMode.OFF,
     val ambientLevel: Int = 60,
     val ambientPassThroughActive: Boolean = false,
@@ -185,6 +188,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Sync live battery & device name into BudsApplication so PopupOverlayService stays identical
+        viewModelScope.launch {
+            bluetoothController.batteryState.collectLatest { battery ->
+                app.updateLiveBattery(battery)
+            }
+        }
+        viewModelScope.launch {
+            combine(bluetoothController.connectedDevice, bluetoothController.connectionStatus, _lastSavedName) { dev, status, saved ->
+                Triple(dev?.name ?: saved ?: "Galaxy Buds2 Pro", status == ConnectionStatus.CONNECTED, dev)
+            }.collectLatest { (name, connected, _) ->
+                app.updateLiveDevice(name, connected)
+            }
+        }
+
         // Listen for touch mapper events
         viewModelScope.launch {
             app.touchEvents.collectLatest { log ->
@@ -254,14 +271,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         FindGroup(loc, ringing, btOut, outName, touchRunning)
     }
 
+    private val advProbeFlow = combine(
+        bluetoothController.isAdvScanning,
+        bluetoothController.advLogs
+    ) { scanning, logs -> scanning to logs }
+
     private val gattDiagnosticsFlow = combine(
         bluetoothController.gattConnected,
         bluetoothController.gattLogs,
         bluetoothController.classicSdpUuids,
-        ambientPassThroughManager.isActive,
-        ambientPassThroughManager.statusMessage
-    ) { gattConn, gattLogs, sdpUuids, passActive, passMsg ->
-        GattDiagnosticsGroup(gattConn, gattLogs, sdpUuids, passActive, passMsg)
+        combine(ambientPassThroughManager.isActive, ambientPassThroughManager.statusMessage) { active, msg -> active to msg },
+        advProbeFlow
+    ) { gattConn, gattLogs, sdpUuids, passPair, advPair ->
+        GattDiagnosticsGroup(
+            gattConnected = gattConn,
+            gattLogs = gattLogs,
+            classicSdpUuids = sdpUuids,
+            ambientPassThroughActive = passPair.first,
+            ambientStatusMessage = passPair.second,
+            isAdvScanning = advPair.first,
+            advLogs = advPair.second
+        )
     }
 
     val uiState: StateFlow<BudsUiState> = combine(
@@ -309,6 +339,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             gattConnected = diag.gattConnected,
             gattLogs = diag.gattLogs,
             classicSdpUuids = diag.classicSdpUuids,
+            isAdvScanning = diag.isAdvScanning,
+            advLogs = diag.advLogs,
             noiseMode = settings.noiseMode,
             ambientLevel = settings.ambientLevel,
             ambientPassThroughActive = diag.ambientPassThroughActive,
@@ -465,6 +497,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearGattLogs() {
         bluetoothController.clearGattLogs()
+    }
+
+    fun togglePassiveAdvScan() {
+        if (bluetoothController.isAdvScanning.value) {
+            bluetoothController.stopPassiveAdvScan()
+        } else {
+            bluetoothController.startPassiveAdvScan()
+        }
+    }
+
+    fun clearAdvLogs() {
+        bluetoothController.clearAdvLogs()
+    }
+
+    fun setManualCaseBattery(percent: Int?, charging: Boolean) {
+        bluetoothController.setManualCaseBattery(percent, charging)
     }
 
     fun reattachEqualizer() {
@@ -624,6 +672,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val gattLogs: List<GattLogEntry>,
         val classicSdpUuids: List<String>,
         val ambientPassThroughActive: Boolean,
-        val ambientStatusMessage: String?
+        val ambientStatusMessage: String?,
+        val isAdvScanning: Boolean,
+        val advLogs: List<BleAdvLogEntry>
     )
 }

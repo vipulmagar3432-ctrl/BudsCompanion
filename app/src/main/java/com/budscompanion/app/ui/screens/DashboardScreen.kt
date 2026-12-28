@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import com.budscompanion.app.data.NoiseControlMode
 import com.budscompanion.app.ui.BudsUiState
 import com.budscompanion.app.ui.components.OneUiCard
+import com.budscompanion.app.ui.components.SmartBatteryRow
 import com.budscompanion.app.ui.theme.BatteryAmber
 import com.budscompanion.app.ui.theme.BatteryGreen
 import com.budscompanion.app.ui.theme.OneUiBlack
@@ -134,12 +135,23 @@ fun DashboardScreen(
                             letterSpacing = (-0.4).sp,
                             color = TextPrimary
                         )
-                        // Subtle compact battery line when connected or in sample preview
-                        val batterySummary = buildList {
-                            state.battery.effectiveLeft?.let { add("L $it%") }
-                            state.battery.effectiveRight?.let { add("R $it%") }
-                            state.battery.casePercent?.let { add("Case $it%") }
-                        }.joinToString(" • ")
+                        // Subtle compact battery line (never shows broken "Case 0%")
+                        val batterySummary = if (state.battery.isSingleCombinedOnly) {
+                            val bolt = if (state.battery.anyCharging) "⚡" else ""
+                            "Battery $bolt${state.battery.combinedPercent}%"
+                        } else {
+                            buildList {
+                                state.battery.effectiveLeft?.let {
+                                    add("L ${if (state.battery.leftCharging) "⚡" else ""}$it%")
+                                }
+                                state.battery.effectiveRight?.let {
+                                    add("R ${if (state.battery.rightCharging) "⚡" else ""}$it%")
+                                }
+                                state.battery.validCasePercent?.let {
+                                    add("Case ${if (state.battery.caseCharging) "⚡" else ""}$it%")
+                                }
+                            }.joinToString(" • ")
+                        }
                         Text(
                             text = when {
                                 batterySummary.isNotEmpty() -> batterySummary
@@ -230,6 +242,15 @@ fun DashboardScreen(
                                 Text("OK", color = OneUiBlue)
                             }
                         }
+                    }
+                }
+            }
+
+            // Clean live battery card with charging indicators & smart case fallback
+            if (state.battery.hasAnyReading) {
+                item {
+                    OneUiCard {
+                        SmartBatteryRow(battery = state.battery)
                     }
                 }
             }

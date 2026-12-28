@@ -101,5 +101,11 @@
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
         </service>
+
+        <!-- Live battery & charging pop-up overlay notification service -->
+        <service
+            android:name=".service.PopupOverlayService"
+            android:enabled="true"
+            android:exported="false" />
     </application>
 </manifest>

@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -26,7 +28,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.budscompanion.app.data.BatteryState
 import com.budscompanion.app.ui.theme.BatteryAmber
 import com.budscompanion.app.ui.theme.BatteryGreen
 import com.budscompanion.app.ui.theme.BatteryRed
@@ -60,10 +64,12 @@ fun OneUiCard(
 fun BatteryBadge(
     label: String,
     percent: Int?,
+    isCharging: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val barColor = when {
         percent == null -> Color(0xFF454550)
+        isCharging -> BatteryGreen
         percent >= 50 -> BatteryGreen
         percent >= 20 -> BatteryAmber
         else -> BatteryRed
@@ -82,12 +88,25 @@ fun BatteryBadge(
             color = TextSecondary
         )
         Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = if (percent != null) "$percent%" else "--",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = if (percent != null) TextPrimary else TextSecondary
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            if (isCharging) {
+                Icon(
+                    imageVector = Icons.Rounded.Bolt,
+                    contentDescription = "Charging",
+                    tint = BatteryAmber,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Text(
+                text = if (percent != null) "$percent%" else "--",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = if (percent != null) TextPrimary else TextSecondary
+            )
+        }
         Spacer(modifier = Modifier.height(6.dp))
         Box(
             modifier = Modifier
@@ -103,6 +122,82 @@ fun BatteryBadge(
                         .height(4.dp)
                         .clip(CircleShape)
                         .background(barColor)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Smart Battery Row shared between DashboardScreen, ConnectionPopupDialog, and EarbudsSettingsScreen.
+ * Hides empty "Case 0%" labels and falls back to a clean single bar when hardware only reports one level.
+ */
+@Composable
+fun SmartBatteryRow(
+    battery: BatteryState,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        when {
+            battery.isSingleCombinedOnly -> {
+                BatteryBadge(
+                    label = "BATTERY",
+                    percent = battery.combinedPercent,
+                    isCharging = battery.anyCharging,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Case battery not broadcast by hardware",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    textAlign = TextAlign.Center
+                )
+            }
+            battery.hasSeparateBuds || battery.hasSeparateCase -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    BatteryBadge(
+                        label = "LEFT",
+                        percent = battery.effectiveLeft,
+                        isCharging = battery.leftCharging,
+                        modifier = Modifier.weight(1f)
+                    )
+                    BatteryBadge(
+                        label = "RIGHT",
+                        percent = battery.effectiveRight,
+                        isCharging = battery.rightCharging,
+                        modifier = Modifier.weight(1f)
+                    )
+                    battery.validCasePercent?.let { casePct ->
+                        BatteryBadge(
+                            label = if (battery.isManualCaseOverride) "CASE*" else "CASE",
+                            percent = casePct,
+                            isCharging = battery.caseCharging,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                if (!battery.hasSeparateCase) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Case battery not broadcast by hardware",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+            else -> {
+                Text(
+                    text = "Battery not reported yet",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
                 )
             }
         }
